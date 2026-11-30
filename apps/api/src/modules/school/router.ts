@@ -14,7 +14,9 @@ import { academicIntelligenceRouter } from './academic-intelligence.js';
 import { studentDirectoryRouter } from './student-directory.js';
 import { calendarRouter } from './calendar.js';
 import { timetableRouter } from './timetable.js';
-import { feesRouter, collectFeePayment } from './fees.js';
+import { feesRouter, collectFeePayment, autoAssessForStudent } from './fees.js';
+import { getGatewayPublicStatus } from './fees-gateway.js';
+import { computeDisplayStatus, groupFeesByMonth } from './fees-monthly.js';
 import type pg from 'pg';
 import { z } from 'zod';
 import {
@@ -210,7 +212,10 @@ export function schoolRouter(pool: pg.Pool, storage: SupabaseClient, config: Con
   router.use('/student-directory', studentDirectoryRouter(pool, { requireWrite, withIdempotency }));
   router.use('/calendar', calendarRouter(pool, { requireWrite, withIdempotency }));
   router.use('/timetable', timetableRouter(pool, { requireWrite, withIdempotency }));
-  router.use('/fees', feesRouter(pool, { requireWrite, withIdempotency }));
+  router.use(
+    '/fees',
+    feesRouter(pool, { requireWrite, withIdempotency }, config.TOKEN_ENCRYPTION_KEY),
+  );
   router.use('/notifications', notificationsRouter(pool, { requireWrite }));
   router.use('/homework', homeworkRouter(pool, requireWrite));
   router.use(
@@ -591,25 +596,70 @@ export function schoolRouter(pool: pg.Pool, storage: SupabaseClient, config: Con
             )
           ).rows;
 
+          const canReadFees = a.active!.permissions.includes('fees.read');
+          const todayLocal = (
+            await tx.query<{ today: string }>(
+              "SELECT to_char((now() AT TIME ZONE timezone)::date,'YYYY-MM-DD') AS today FROM schools WHERE id=$1",
+              [a.context.schoolId],
+            )
+          ).rows[0].today;
           const feeSummary = (
             await tx.query(
               `SELECT
+                 coalesce(sum(coalesce(base_amount,amount_due)) FILTER(WHERE status<>'WAIVED' AND voided_at IS NULL), 0)::numeric as base_expected,
+                 coalesce(sum(discount_amount) FILTER(WHERE status<>'WAIVED' AND voided_at IS NULL), 0)::numeric as discount_total,
+                 coalesce(sum(late_fee_amount) FILTER(WHERE status<>'WAIVED' AND voided_at IS NULL), 0)::numeric as late_fee_total,
                  coalesce(sum(amount_due) FILTER(WHERE status<>'WAIVED' AND voided_at IS NULL), 0)::numeric as total_due,
                  coalesce(sum(amount_paid), 0)::numeric as total_paid,
-                 coalesce(sum(CASE WHEN status='WAIVED' THEN 0 ELSE amount_due - amount_paid END), 0)::numeric as balance,
-                 count(*) FILTER (WHERE status = 'UNPAID')::int as unpaid_count
+                 coalesce(sum(CASE WHEN status='WAIVED' OR voided_at IS NOT NULL THEN 0 ELSE amount_due - amount_paid END), 0)::numeric as balance,
+                 coalesce(sum(amount_due - amount_paid) FILTER(WHERE status IN ('UNPAID','PARTIAL') AND voided_at IS NULL AND due_on<$4::date), 0)::numeric as overdue,
+                 count(*) FILTER (WHERE status IN ('UNPAID','PARTIAL') AND voided_at IS NULL)::int as unpaid_count,
+                 min(due_on) FILTER (WHERE status IN ('UNPAID','PARTIAL') AND voided_at IS NULL AND amount_due>amount_paid)::text as next_due_on
                FROM fee_records WHERE school_id=$1 AND student_id=$2 AND $3::boolean`,
-              [a.context.schoolId, id, a.active!.permissions.includes('fees.read')],
+              [a.context.schoolId, id, canReadFees, todayLocal],
             )
           ).rows[0];
 
-          const fees = (
-            await tx.query(
-              `SELECT id, fee_type, amount_due, amount_paid, due_on::text, status, currency
-               FROM fee_records WHERE school_id=$1 AND student_id=$2 AND $3::boolean AND voided_at IS NULL AND status<>'WAIVED' ORDER BY due_on DESC LIMIT 10`,
-              [a.context.schoolId, id, a.active!.permissions.includes('fees.read')],
-            )
-          ).rows;
+          const allFeeRows = canReadFees
+            ? (
+                await tx.query(
+                  `SELECT id, student_id, '' AS student_label, academic_session_id, class_id, NULL AS class_label,
+                    fee_type, category, installment_label, coalesce(base_amount,amount_due) AS base_amount,
+                    discount_amount, late_fee_amount, amount_due, amount_paid, due_on::text, status, currency, voided_at
+                   FROM fee_records WHERE school_id=$1 AND student_id=$2 AND voided_at IS NULL AND status<>'WAIVED'
+                   ORDER BY due_on DESC, id`,
+                  [a.context.schoolId, id],
+                )
+              ).rows
+            : [];
+          const fees = allFeeRows.slice(0, 10).map((r) => ({
+            id: r.id,
+            fee_type: r.fee_type,
+            amount_due: r.amount_due,
+            amount_paid: r.amount_paid,
+            base_amount: r.base_amount,
+            discount_amount: r.discount_amount,
+            late_fee_amount: r.late_fee_amount,
+            due_on: r.due_on,
+            status: r.status,
+            display_status: computeDisplayStatus(r.status, r.due_on, todayLocal, r.voided_at),
+            currency: r.currency,
+          }));
+          const recentPayments = canReadFees
+            ? (
+                await tx.query(
+                  `SELECT p.id, p.receipt_no, p.payment_date::text, p.amount, p.currency, p.payment_method, p.reference,
+                    CASE WHEN EXISTS(SELECT FROM fee_payment_reversals rev WHERE rev.school_id=p.school_id AND rev.payment_id=p.id) THEN 'REVERSED' ELSE 'PAID' END AS status
+                   FROM fee_payments p
+                   WHERE p.school_id=$1 AND p.student_id=$2 AND p.kind='PAYMENT'
+                   ORDER BY p.payment_date DESC, p.created_at DESC LIMIT 10`,
+                  [a.context.schoolId, id],
+                )
+              ).rows
+            : [];
+          const gateway = canReadFees
+            ? await getGatewayPublicStatus(tx, a.context.schoolId)
+            : null;
 
           return {
             student,
@@ -633,6 +683,9 @@ export function schoolRouter(pool: pg.Pool, storage: SupabaseClient, config: Con
             fees: {
               summary: feeSummary,
               records: fees,
+              monthly: canReadFees ? groupFeesByMonth(allFeeRows, todayLocal) : [],
+              recent_payments: recentPayments,
+              gateway,
             },
           };
         },
@@ -901,6 +954,15 @@ export function schoolRouter(pool: pg.Pool, storage: SupabaseClient, config: Con
           ).rows[0];
           if (name === 'announcements') await scheduleAnnouncement(tx, a.context.schoolId, row);
           if (name === 'assignments') await scheduleHomework(tx, a.context.schoolId, row);
+          if (name === 'enrollments' && row.status === 'ACTIVE') {
+            await autoAssessForStudent(
+              tx,
+              a,
+              row.student_id,
+              row.academic_session_id,
+              row.class_id,
+            );
+          }
           await audit(tx, a.context.schoolId, a.id, `${name}.create`, name, row.id);
           return row;
         });
@@ -1208,8 +1270,8 @@ export function schoolRouter(pool: pg.Pool, storage: SupabaseClient, config: Con
     asyncRoute(async (req, res) => {
       const a = res.locals.actor,
         id = uuid.parse(req.params.id);
-      if (a.active?.role !== 'school_admin')
-        throw new ApiError(403, 'FORBIDDEN', 'Only School Admin can queue fee reminders.');
+      if (!['school_admin', 'finance_staff'].includes(a.active?.role ?? ''))
+        throw new ApiError(403, 'FORBIDDEN', 'Only School Admin and finance staff can queue fee reminders.');
       res.json(
         await transaction(pool, a.context, async (tx) => {
           await requireWrite(tx, a);

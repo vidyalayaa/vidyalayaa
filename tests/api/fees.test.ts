@@ -7,6 +7,8 @@ import { portableDatabase, poolAdapters, fixture } from '../helpers/database.js'
 import { createApp } from '../../apps/api/src/app.js';
 import { transaction } from '../../apps/api/src/lib/db.js';
 import type { Config } from '../../apps/api/src/lib/config.js';
+import { createHmac } from 'node:crypto';
+import { signCheckoutConfirmation } from '../../apps/api/src/modules/school/fees-gateway.js';
 let db: PGlite,
   f: Awaited<ReturnType<typeof fixture>>,
   app: ReturnType<typeof createApp>,
@@ -629,4 +631,451 @@ it('voids future unpaid transport when service ends and blocks writes for read-o
   await db.query("UPDATE subscriptions SET status='SUSPENDED' WHERE school_id=$1", [f.schoolA]);
   expect((await call('post', '/fees/routes').send({ name: 'Blocked route' })).status).toBe(403);
   await db.query("UPDATE subscriptions SET status='ACTIVE' WHERE school_id=$1", [f.schoolA]);
+});
+
+it('supports custom/auto-generated schedules, student plans, concessions, adjustments, payment updates, PDF receipts and online gateway verification', async () => {
+  // 1. Create custom & auto-generated class fee structure -> auto-creates installments and generates for new enrollments
+  const existingStructures = await call(
+    'get',
+    `/fees/structures?academic_session_id=${f.session}&grade=8`,
+  );
+  const currentVersion = Number(existingStructures.body.data?.[0]?.version ?? 0);
+  const stRes = await call('post', '/fees/structures')
+    .set('Idempotency-Key', crypto.randomUUID())
+    .send({
+      academic_session_id: f.session,
+      grade: '8',
+      mode: 'SAME',
+      expected_version: currentVersion,
+      auto_generate: true,
+      description: 'Auto custom tuition plan',
+      items: [
+        {
+          class_id: null,
+          category: 'TUITION',
+          label: 'Custom Term Fee',
+          amount: 500,
+          frequency: 'CUSTOM',
+          first_due_on: '2026-01-15',
+          custom_schedule: [
+            { due_on: '2026-01-15', amount: 400, label: 'Jan Slot' },
+            { due_on: '2026-02-15', amount: 600, label: 'Feb Slot' },
+          ],
+        },
+      ],
+    });
+  expect(stRes.status, stRes.text).toBe(201);
+  expect(stRes.body.auto_generated_count).toBeGreaterThanOrEqual(2);
+
+  // Enroll a brand-new student -> dues auto-generated immediately on enrollment
+  const thirdStudent = crypto.randomUUID();
+  await db.query(
+    "INSERT INTO students(id,school_id,student_code,first_name,last_name,status) VALUES($1,$2,'NEW-8A-1','New','Student','ACTIVE')",
+    [thirdStudent, f.schoolA],
+  );
+  const enRes = await call('post', '/resources/enrollments')
+    .set('Idempotency-Key', crypto.randomUUID())
+    .send({
+      student_id: thirdStudent,
+      class_id: f.classId,
+      academic_session_id: f.session,
+      starts_on: '2026-01-01',
+      status: 'ACTIVE',
+    });
+  expect(enRes.status, enRes.text).toBe(201);
+  const autoDues = (
+    await db.query<{ fee_type: string; amount_due: string }>(
+      "SELECT fee_type,amount_due FROM fee_records WHERE student_id=$1 AND fee_type='Custom Term Fee' ORDER BY due_on",
+      [thirdStudent],
+    )
+  ).rows;
+  expect(autoDues).toEqual([
+    { fee_type: 'Custom Term Fee', amount_due: '400.00' },
+    { fee_type: 'Custom Term Fee', amount_due: '600.00' },
+  ]);
+
+  // 2. Student-wise plan + standing concession + manual discount & late-fee adjustment + reversal
+  const planRes = await call('post', '/fees/student-structures')
+    .set('Idempotency-Key', crypto.randomUUID())
+    .send({
+      student_id: f.student,
+      academic_session_id: f.session,
+      name: 'STEM Lab Individual Plan',
+      expected_version: 0,
+      auto_generate: true,
+      note: 'Individual annual STEM lab fee',
+      items: [
+        {
+          category: 'OTHER',
+          label: 'Robotics Lab',
+          amount: 300,
+          frequency: 'ONE_TIME',
+          first_due_on: '2027-03-10',
+          custom_schedule: null,
+        },
+      ],
+    });
+  expect(planRes.status, planRes.text).toBe(201);
+  expect(planRes.body.created).toBe(1);
+
+  const labFee = (
+    await db.query<{ id: string }>(
+      "SELECT id FROM fee_records WHERE student_id=$1 AND fee_type='Robotics Lab' LIMIT 1",
+      [f.student],
+    )
+  ).rows[0].id;
+
+  const concRes = await call('post', '/fees/concessions').send({
+    student_id: f.student,
+    academic_session_id: f.session,
+    kind: 'SCHOLARSHIP',
+    mode: 'PERCENTAGE',
+    value: 20,
+    category: 'OTHER',
+    title: 'Merit Grant',
+    reason: 'Top rank in STEM Olympiad',
+  });
+  expect(concRes.status, concRes.text).toBe(201);
+  expect(concRes.body.applied_count).toBeGreaterThanOrEqual(1);
+
+  // Add late fee + reject excessive discount
+  const lateRes = await call('post', '/fees/adjustments').send({
+    fee_id: labFee,
+    kind: 'LATE_FEE',
+    mode: 'FIXED',
+    value: 40,
+    title: 'Late processing fee',
+    reason: 'Applied past grace window',
+  });
+  expect(lateRes.status, lateRes.text).toBe(201);
+  // Base 300 - 60 (20% scholarship) + 40 late fee = 280.00
+  expect(lateRes.body.fee.amount_due).toBe('280.00');
+  expect(lateRes.body.fee.discount_amount).toBe('60.00');
+  expect(lateRes.body.fee.late_fee_amount).toBe('40.00');
+
+  // Reverse the late fee -> amount_due returns to 240.00
+  const revAdj = await call('post', `/fees/adjustments/${lateRes.body.adjustment.id}/reverse`).send({
+    reason: 'Waived late penalty on guardian request',
+  });
+  expect(revAdj.status, revAdj.text).toBe(200);
+  expect(
+    (await db.query<{ amount_due: string }>('SELECT amount_due FROM fee_records WHERE id=$1', [labFee]))
+      .rows[0].amount_due,
+  ).toBe('240.00');
+
+  // Reject over-discount exceeding balance
+  const badDisc = await call('post', '/fees/adjustments').send({
+    fee_id: labFee,
+    kind: 'DISCOUNT',
+    mode: 'FIXED',
+    value: 500,
+    title: 'Excessive discount',
+    reason: 'Should fail validation',
+  });
+  expect(badDisc.status).toBe(409);
+
+  // 3. Partial manual payment + notification + payment metadata/status update + PDF receipt + parent isolation
+  const partialPay = await pay(
+    {
+      student_id: f.student,
+      academic_session_id: f.session,
+      payment_date: '2026-01-10',
+      payment_method: 'CASH',
+      note: 'First installment partial',
+      allocations: [{ fee_id: labFee, amount: 100 }],
+    },
+    crypto.randomUUID(),
+    'finance',
+  );
+  expect(partialPay.status, partialPay.text).toBe(201);
+  expect(
+    (
+      await db.query(
+        "SELECT id FROM notification_outbox WHERE school_id=$1 AND student_id=$2 AND kind='FEE_PAYMENT_RECEIVED' AND dedupe_key=$3",
+        [f.schoolA, f.student, `FEE_PAYMENT:${partialPay.body.id}`],
+      )
+    ).rows.length,
+  ).toBe(1);
+
+  // Parent immediately sees updated monthly status (OVERDUE + PARTIAL) on both Parent Workspace & Overview
+  const pFees = await call('get', `/parent/children/${f.student}/fees`, 'parent');
+  expect(pFees.status, pFees.text).toBe(200);
+  expect(pFees.body.monthly.find((m: { month: string }) => m.month === '2026-01')?.status).toBe('OVERDUE');
+  const marchMonth = pFees.body.monthly.find((m: { month: string }) => m.month === '2027-03');
+  expect(marchMonth).toBeTruthy();
+  expect(marchMonth.status).toBe('PARTIAL');
+
+  const pOv = await call('get', `/students/${f.student}/overview`, 'parent');
+  expect(pOv.status).toBe(200);
+  expect(pOv.body.fees.monthly.some((m: { month: string; status: string }) => m.month === '2027-03' && m.status === 'PARTIAL')).toBe(true);
+
+  // PDF receipt downloadable by linked parent; other student/parent blocked (404)
+  const pdfParent = await call('get', `/fees/payments/${partialPay.body.id}/receipt`, 'parent');
+  expect(pdfParent.status).toBe(200);
+  expect(pdfParent.headers['content-type']).toContain('application/pdf');
+  expect(Buffer.from(pdfParent.body).subarray(0, 5).toString('utf8')).toBe('%PDF-');
+  const secondChildFee = (
+    await db.query<{ id: string }>(
+      "SELECT id FROM fee_records WHERE student_id=$1 AND fee_type='Custom Term Fee' LIMIT 1",
+      [secondStudent],
+    )
+  ).rows[0].id;
+  const secondChildPay = await pay(
+    collect([{ id: secondChildFee, amount: 50 }], { student_id: secondStudent }),
+  );
+  expect(secondChildPay.status, secondChildPay.text).toBe(201);
+  expect((await call('get', `/fees/payments/${secondChildPay.body.id}/receipt`, 'parent')).status).toBe(
+    404,
+  );
+  expect(
+    (
+      await request(app)
+        .get(`/api/v1/fees/payments/${partialPay.body.id}/receipt`)
+        .set('Authorization', 'Bearer ' + fixtureBearer('parent'))
+        .set('X-School-Id', f.schoolB)
+    ).status,
+  ).toBe(404);
+
+  // Update payment metadata (date, method, reference ID, receipt no)
+  const updPay = await call('post', `/fees/payments/${partialPay.body.id}/update`)
+    .set('Idempotency-Key', crypto.randomUUID())
+    .send({
+      payment_date: '2026-01-12',
+      payment_method: 'UPI',
+      reference: 'UTR-99887766',
+      receipt_no: 'REC-UPDATED-01',
+      note: 'Updated to verified UPI reference',
+      status: 'PAID',
+      reason: 'Guardian provided official UTR reference',
+      idempotency_key: crypto.randomUUID(),
+    });
+  expect(updPay.status, updPay.text).toBe(200);
+  expect(updPay.body.status).toBe('PAID');
+  expect(updPay.body.receipt.receipt_no).toBe('REC-UPDATED-01');
+  expect(updPay.body.receipt.reference).toBe('UTR-99887766');
+  expect(
+    (
+      await db.query(
+        'SELECT action,new_status FROM fee_payment_corrections WHERE school_id=$1 AND original_payment_id=$2',
+        [f.schoolA, partialPay.body.id],
+      )
+    ).rows[0],
+  ).toEqual({ action: 'METADATA_UPDATED', new_status: 'PAID' });
+
+  // 4. Online payment gateway: enforce RBAC, secret hiding, verified-only settlement, anti-tamper & anti-duplication
+  // Before enabling, parent gets 409
+  const disabledOrder = await call('post', '/fees/online/orders', 'parent').send({
+    student_id: f.student,
+    academic_session_id: f.session,
+    payment_method: 'ONLINE',
+    allocations: [{ fee_id: labFee, amount: 140 }],
+    idempotency_key: crypto.randomUUID(),
+  });
+  expect(disabledOrder.status).toBe(409);
+
+  // Non-admin cannot configure gateway
+  expect(
+    (
+      await call('post', '/fees/gateway', 'finance').send({
+        provider: 'SIGNED_CHECKOUT',
+        enabled: true,
+        mode: 'TEST',
+        secret: 'gateway_test_secret_1234',
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await call('post', '/fees/gateway', 'parent').send({
+        provider: 'SIGNED_CHECKOUT',
+        enabled: true,
+        mode: 'TEST',
+        secret: 'gateway_test_secret_1234',
+      })
+    ).status,
+  ).toBe(403);
+
+  const gwSecret = 'gateway_test_secret_1234';
+  const gwSave = await call('post', '/fees/gateway', 'admin').send({
+    provider: 'SIGNED_CHECKOUT',
+    enabled: true,
+    mode: 'TEST',
+    public_key: 'pk_signed_demo',
+    secret: gwSecret,
+    webhook_secret: gwSecret,
+    auto_reminders: true,
+    auto_late_fee: { enabled: true, mode: 'FIXED', value: 50, grace_days: 5 },
+  });
+  expect(gwSave.status, gwSave.text).toBe(200);
+  expect(JSON.stringify(gwSave.body)).not.toContain(gwSecret);
+
+  const gwReadParent = await call('get', '/fees/online/status', 'parent');
+  expect(gwReadParent.status).toBe(200);
+  expect(gwReadParent.body.enabled).toBe(true);
+  expect(JSON.stringify(gwReadParent.body)).not.toContain(gwSecret);
+
+  // Parent creates online order -> MUST NOT mark fee paid before verified confirmation
+  const paymentsCountBefore = (
+    await db.query('SELECT id FROM fee_payments WHERE school_id=$1 AND student_id=$2', [
+      f.schoolA,
+      f.student,
+    ])
+  ).rows.length;
+  const orderRes = await call('post', '/fees/online/orders', 'parent').send({
+    student_id: f.student,
+    academic_session_id: f.session,
+    payment_method: 'UPI',
+    allocations: [{ fee_id: labFee, amount: 140 }],
+    idempotency_key: crypto.randomUUID(),
+  });
+  expect(orderRes.status, orderRes.text).toBe(201);
+  expect(orderRes.body.status).toBe('CREATED');
+  expect(
+    (
+      await db.query('SELECT id FROM fee_payments WHERE school_id=$1 AND student_id=$2', [
+        f.schoolA,
+        f.student,
+      ])
+    ).rows.length,
+  ).toBe(paymentsCountBefore);
+
+  // Forged signature MUST be rejected and leave fee unpaid
+  const forged = await call('post', '/fees/online/verify', 'parent').send({
+    intent_id: orderRes.body.intent_id,
+    gateway_order_id: orderRes.body.gateway_order_id,
+    gateway_payment_id: 'pay_forged_1',
+    gateway_signature: '0'.repeat(64),
+    payment_method: 'UPI',
+  });
+  expect(forged.status).toBe(400);
+  expect(
+    (await db.query<{ status: string }>('SELECT status FROM fee_records WHERE id=$1', [labFee]))
+      .rows[0].status,
+  ).toBe('PARTIAL');
+
+  // Valid signature settles atomically & updates parent dashboard immediately
+  const validSig = signCheckoutConfirmation(
+    gwSecret,
+    orderRes.body.gateway_order_id,
+    'pay_verified_1001',
+    orderRes.body.amount,
+    orderRes.body.currency,
+  );
+  const verifiedRes = await call('post', '/fees/online/verify', 'parent').send({
+    intent_id: orderRes.body.intent_id,
+    gateway_order_id: orderRes.body.gateway_order_id,
+    gateway_payment_id: 'pay_verified_1001',
+    gateway_signature: validSig,
+    payment_method: 'UPI',
+  });
+  expect(verifiedRes.status, verifiedRes.text).toBe(200);
+  expect(verifiedRes.body.already_settled).toBe(false);
+  expect(
+    (await db.query<{ status: string }>('SELECT status FROM fee_records WHERE id=$1', [labFee]))
+      .rows[0].status,
+  ).toBe('PAID');
+
+  const afterParentOv = await call('get', `/students/${f.student}/overview`, 'parent');
+  expect(
+    afterParentOv.body.fees.monthly.find((m: { month: string }) => m.month === '2027-03').status,
+  ).toBe('PAID');
+
+  // Replay verify + webhook for same order MUST NOT create duplicate payment
+  const replayRes = await call('post', '/fees/online/verify', 'parent').send({
+    intent_id: orderRes.body.intent_id,
+    gateway_order_id: orderRes.body.gateway_order_id,
+    gateway_payment_id: 'pay_verified_1001',
+    gateway_signature: validSig,
+    payment_method: 'UPI',
+  });
+  expect(replayRes.status).toBe(200);
+  expect(replayRes.body.already_settled).toBe(true);
+  expect(replayRes.body.payment_id).toBe(verifiedRes.body.payment_id);
+
+  const webhookPayload = JSON.stringify({
+    school_id: f.schoolA,
+    gateway_order_id: orderRes.body.gateway_order_id,
+    gateway_payment_id: 'pay_verified_1001',
+    payment_method: 'UPI',
+    status: 'CAPTURED',
+  });
+  const webhookSig = createHmac('sha256', gwSecret).update(webhookPayload).digest('hex');
+  const dupWebhook = await request(app)
+    .post('/api/v1/fees/gateway/webhook')
+    .set('Content-Type', 'application/json')
+    .set('X-Fee-Signature', webhookSig)
+    .send(webhookPayload);
+  expect(dupWebhook.status, dupWebhook.text).toBe(200);
+  expect(dupWebhook.body.already_settled).toBe(true);
+  expect(
+    (
+      await db.query('SELECT id FROM fee_payments WHERE online_intent_id=$1', [
+        orderRes.body.intent_id,
+      ])
+    ).rows.length,
+  ).toBe(1);
+
+  // Forged webhook rejected 401; real webhook on a second fee settles it directly
+  const customJanFee = (
+    await db.query<{ id: string; amount_due: string }>(
+      "SELECT id,amount_due FROM fee_records WHERE student_id=$1 AND fee_type='Custom Term Fee' AND due_on='2026-01-15' LIMIT 1",
+      [f.student],
+    )
+  ).rows[0];
+  const order2 = await call('post', '/fees/online/orders', 'parent').send({
+    student_id: f.student,
+    academic_session_id: f.session,
+    payment_method: 'ONLINE',
+    allocations: [{ fee_id: customJanFee.id, amount: Number(customJanFee.amount_due) }],
+    idempotency_key: crypto.randomUUID(),
+  });
+  expect(order2.status).toBe(201);
+  const webhook2Body = JSON.stringify({
+    school_id: f.schoolA,
+    gateway_order_id: order2.body.gateway_order_id,
+    gateway_payment_id: 'pay_webhook_2002',
+    payment_method: 'ONLINE',
+    status: 'CAPTURED',
+  });
+  expect(
+    (
+      await request(app)
+        .post('/api/v1/fees/gateway/webhook')
+        .set('Content-Type', 'application/json')
+        .set('X-Fee-Signature', 'bad'.repeat(21) + 'a')
+        .send(webhook2Body)
+    ).status,
+  ).toBe(401);
+  const webhook2Sig = createHmac('sha256', gwSecret).update(webhook2Body).digest('hex');
+  const webhook2Ok = await request(app)
+    .post('/api/v1/fees/gateway/webhook')
+    .set('Content-Type', 'application/json')
+    .set('X-Fee-Signature', webhook2Sig)
+    .send(webhook2Body);
+  expect(webhook2Ok.status, webhook2Ok.text).toBe(200);
+  expect(webhook2Ok.body.already_settled).toBe(false);
+  expect(
+    (
+      await db.query<{ status: string }>('SELECT status FROM fee_records WHERE id=$1', [
+        customJanFee.id,
+      ])
+    ).rows[0].status,
+  ).toBe('PAID');
+
+  // 5. Defaulters, analytics & finance_staff reminder RBAC
+  const customFebFee = (
+    await db.query<{ id: string }>(
+      "SELECT id FROM fee_records WHERE student_id=$1 AND fee_type='Custom Term Fee' AND due_on='2026-02-15' LIMIT 1",
+      [f.student],
+    )
+  ).rows[0].id;
+  expect((await call('post', `/fees/${customFebFee}/remind`, 'finance')).status).toBe(200);
+  expect((await call('post', `/fees/${customFebFee}/remind`, 'principal')).status).toBe(403);
+
+  const analytics = await call('get', `/fees/reports?academic_session_id=${f.session}`, 'admin');
+  expect(analytics.status, analytics.text).toBe(200);
+  expect(analytics.body.defaulters.length).toBeGreaterThan(0);
+  expect(analytics.body.monthly_analytics.length).toBeGreaterThan(0);
+  expect(analytics.body.class_breakdown.length).toBeGreaterThan(0);
+  expect(analytics.body.method_breakdown.length).toBeGreaterThan(0);
 });

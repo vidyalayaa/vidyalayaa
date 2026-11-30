@@ -73,9 +73,9 @@ export default function CollectPayment({
         body,
       });
     },
-    onSuccess: async (r) => {
-      await qc.invalidateQueries({ queryKey: [a.school] });
+    onSuccess: (r) => {
       setReceipt(r.receipt);
+      void qc.invalidateQueries({ queryKey: [a.school] });
     },
     onError: (e: Error) => {
       setError(e.message);

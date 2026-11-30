@@ -2,6 +2,7 @@ import type { FeePayment, FeeReceipt as Receipt } from '@vidyalayaa/contracts';
 import { Printer } from 'lucide-react';
 import { Dialog } from '../../components/ui/dialog';
 import { Button } from '../../components/ui/button';
+import { DownloadPdfButton } from './FeeShared';
 export const feeAmount = (v: unknown, currency = 'INR') =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency }).format(Number(v) || 0);
 export default function FeeReceipt({
@@ -98,7 +99,8 @@ export default function FeeReceipt({
           includes subsequent payments and reversals.
         </p>
       </div>
-      <div className="receipt-actions mt-6 flex justify-end gap-2">
+      <div className="receipt-actions mt-6 flex flex-wrap justify-end gap-2">
+        {payment?.id && <DownloadPdfButton paymentId={payment.id} receiptNo={receipt.receipt_no} />}
         <Button variant="outline" onClick={() => window.print()}>
           <Printer size={15} />
           Print / save PDF

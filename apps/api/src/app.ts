@@ -20,6 +20,7 @@ import { schoolRouter, schoolAccess, requireWrite } from './modules/school/route
 import { securityPolicyRouter } from './modules/school/security-policy.js';
 import { deviceRouter, managementRouter } from './modules/devices/router.js';
 import { billingRouter } from './modules/platform/billing.js';
+import { feeGatewayWebhookRouter } from './modules/school/fees-gateway.js';
 import { platformRouter, supportApprovalRouter } from './modules/platform/router.js';
 import { schoolDeletionApprovalRouter } from './modules/platform/school-deletion.js';
 import { sharedRateLimit, auditDenied } from './middleware/security-events.js';
@@ -129,6 +130,10 @@ export function createApp(config: Config, deps: Dependencies) {
     deviceRouter(deps.device, deps.supabase, config.FIRMWARE_RELEASE_PUBLIC_KEY),
   );
   app.use('/api/v1/billing/webhook', billingRouter(deps.platform));
+  app.use(
+    '/api/v1/fees/gateway/webhook',
+    feeGatewayWebhookRouter(deps.api, config.TOKEN_ENCRYPTION_KEY),
+  );
   app.use(express.json({ limit: '1mb' }));
   if (config.NODE_ENV !== 'test')
     app.use(

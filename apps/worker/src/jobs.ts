@@ -184,6 +184,52 @@ export async function scheduledJobs(pool: pg.Pool, schoolId: string) {
           );
       }
     }
+    await tx.query('SELECT app.apply_auto_late_fees($1,$2::date)', [schoolId, local.date]);
+    const gatewayCfg = (
+      await tx.query<{ auto_reminders: boolean }>(
+        'SELECT auto_reminders FROM fee_gateway_configs WHERE school_id=$1',
+        [schoolId],
+      )
+    ).rows[0];
+    if (gatewayCfg?.auto_reminders ?? true) {
+      const reminderFees = (
+        await tx.query<{
+          id: string;
+          student_id: string;
+          fee_type: string;
+          amount_due: string;
+          amount_paid: string;
+          due_on: string;
+          currency: string;
+        }>(
+          `SELECT id,student_id,fee_type,amount_due,amount_paid,due_on::text,currency
+           FROM fee_records
+           WHERE school_id=$1
+             AND voided_at IS NULL
+             AND status IN ('UNPAID','PARTIAL')
+             AND amount_due>amount_paid
+             AND (due_on - $2::date) IN (-30,-14,-7,-3,-1,0,3)
+           ORDER BY due_on,id LIMIT 200`,
+          [schoolId, local.date],
+        )
+      ).rows;
+      for (const rf of reminderFees) {
+        await queue(
+          tx,
+          schoolId,
+          rf.student_id,
+          'FEE_REMINDER',
+          `AUTO_FEE_REMINDER:${rf.id}:${local.date}`,
+          {
+            fee_type: rf.fee_type,
+            amount_due: rf.amount_due,
+            amount_paid: rf.amount_paid,
+            due_on: rf.due_on,
+            currency: rf.currency,
+          },
+        );
+      }
+    }
     await tx.query(
       "UPDATE push_tokens SET is_active=false WHERE school_id=$1 AND last_seen_at<now()-interval '60 days'",
       [schoolId],

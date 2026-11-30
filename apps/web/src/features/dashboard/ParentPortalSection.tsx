@@ -1,5 +1,12 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { FeeAssessment, FeeGatewayStatus, FeeMonthlyStatus } from '@vidyalayaa/contracts';
+import {
+  downloadFeeReceiptPdf,
+  feeStatusBadgeClass,
+  normalizeFeeStatusLabel,
+  OnlinePaymentDialog,
+} from '../fees/FeeShared';
 import {
   Users,
   CheckCheck,
@@ -70,10 +77,15 @@ interface StudentOverview {
   };
   fees: {
     summary: {
+      base_expected?: number;
+      discount_total?: number;
+      late_fee_total?: number;
       total_due: number;
       total_paid: number;
       balance: number;
+      overdue?: number;
       unpaid_count: number;
+      next_due_on?: string | null;
     };
     records: Array<{
       id: string;
@@ -82,8 +94,20 @@ interface StudentOverview {
       amount_paid: number;
       due_on: string;
       status: string;
+      display_status?: string;
       currency?: string;
     }>;
+    monthly?: FeeMonthlyStatus[];
+    recent_payments?: Array<{
+      id: string;
+      receipt_no: string;
+      payment_date: string;
+      amount: string;
+      currency: string;
+      payment_method: string;
+      status: string;
+    }>;
+    gateway?: FeeGatewayStatus | null;
   };
   marks: Array<{
     id: string;
@@ -97,8 +121,10 @@ interface StudentOverview {
 
 export default function ParentPortalSection() {
   const a = useAuth();
+  const qc = useQueryClient();
   const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [payOnlineOpen, setPayOnlineOpen] = useState(false);
 
   const familyQuery = useQuery({
     queryKey: [a.school, 'parent-family'],
@@ -300,18 +326,56 @@ export default function ParentPortalSection() {
                 </span>
               </div>
 
-              <div className="mt-4">
-                <p className="text-xs text-stone-500">Outstanding Balance (all academic years)</p>
-                <div className="mt-1 flex items-baseline gap-2">
+              <div className="mt-4 space-y-2">
+                <p className="text-xs text-stone-500">Outstanding Balance</p>
+                <div className="flex items-baseline justify-between gap-2">
                   <span
                     className={`text-3xl font-extrabold tracking-tight ${
-                      o.fees.summary.balance > 0 ? 'text-rose-600' : 'text-stone-900'
+                      Number(o.fees.summary.balance) > 0 ? 'text-rose-600' : 'text-stone-900'
                     }`}
                   >
                     ₹ {Number(o.fees.summary.balance).toLocaleString()}
                   </span>
+                  {Number(o.fees.summary.overdue || 0) > 0 && (
+                    <span className="text-xs font-semibold text-rose-700">
+                      Overdue ₹ {Number(o.fees.summary.overdue).toLocaleString()}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2 rounded-xl bg-stone-50 p-2.5 text-xs">
+                  <div>
+                    <span className="block text-stone-500">Total fees</span>
+                    <strong>₹ {Number(o.fees.summary.total_due).toLocaleString()}</strong>
+                  </div>
+                  <div>
+                    <span className="block text-stone-500">Paid</span>
+                    <strong className="text-lime-800">
+                      ₹ {Number(o.fees.summary.total_paid).toLocaleString()}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="block text-stone-500">Next due</span>
+                    <strong>{o.fees.summary.next_due_on || 'None'}</strong>
+                  </div>
                 </div>
               </div>
+
+              {!!o.fees.monthly?.length && (
+                <div className="mt-3 space-y-1.5">
+                  <p className="text-xs font-medium text-stone-600">Monthly status</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {o.fees.monthly.map((m) => (
+                      <span
+                        key={m.month}
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${feeStatusBadgeClass(m.status)}`}
+                        title={`Total ₹${m.total_due} · Paid ₹${m.amount_paid} · Bal ₹${m.balance} · Due ${m.due_on}`}
+                      >
+                        {m.label}: {normalizeFeeStatusLabel(m.status)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="mt-4 space-y-2">
                 {o.fees.records.slice(0, 2).map((fee) => (
@@ -321,7 +385,10 @@ export default function ParentPortalSection() {
                   >
                     <div>
                       <p className="font-semibold text-stone-800">{fee.fee_type}</p>
-                      <p className="text-stone-500 text-xs">Due {fee.due_on || 'Soon'}</p>
+                      <p className="text-stone-500 text-xs">
+                        Due {fee.due_on || 'Soon'} ·{' '}
+                        {normalizeFeeStatusLabel(fee.display_status || fee.status)}
+                      </p>
                     </div>
                     <div className="text-right">
                       <p className="font-bold text-stone-900">
@@ -333,15 +400,56 @@ export default function ParentPortalSection() {
               </div>
             </div>
 
-            <Link
-              className="mt-4 block rounded-xl bg-lime-300 px-4 py-3 text-center text-sm font-semibold"
-              to={schoolPath('/r/fee_records', a.me?.school?.role) + '?student_id=' + activeChildId}
-            >
-              View fee statement & receipts
-            </Link>
+            <div className="mt-4 space-y-2">
+              <div className="flex flex-wrap gap-2">
+                {o.fees.gateway?.enabled && Number(o.fees.summary.balance) > 0 && !!o.fees.monthly?.length && (
+                  <Button
+                    size="sm"
+                    variant="lime"
+                    className="flex-1"
+                    onClick={() => setPayOnlineOpen(true)}
+                  >
+                    Pay online
+                  </Button>
+                )}
+                {!!o.fees.recent_payments?.find((p) => p.status !== 'REVERSED') && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="flex-1"
+                    onClick={() => {
+                      const latest = o.fees.recent_payments!.find((p) => p.status !== 'REVERSED')!;
+                      void downloadFeeReceiptPdf(latest.id, latest.receipt_no);
+                    }}
+                  >
+                    Download receipt
+                  </Button>
+                )}
+              </div>
+              <Link
+                className="block rounded-xl bg-lime-300 px-4 py-3 text-center text-sm font-semibold"
+                to={schoolPath('/r/fee_records', a.me?.school?.role) + '?student_id=' + activeChildId}
+              >
+                View fee statement & receipts
+              </Link>
+            </div>
           </div>
         </div>
       ) : null}
+
+      {payOnlineOpen && activeChildId && o?.fees.gateway?.enabled && !!o.fees.monthly?.length && (
+        <OnlinePaymentDialog
+          open={payOnlineOpen}
+          studentId={activeChildId}
+          academicSessionId={o.fees.monthly[0].fees[0]?.academic_session_id || ''}
+          fees={o.fees.monthly.flatMap((m) => m.fees as FeeAssessment[])}
+          gateway={o.fees.gateway}
+          onClose={() => setPayOnlineOpen(false)}
+          onSettled={() => {
+            void qc.invalidateQueries({ queryKey: [a.school] });
+          }}
+        />
+      )}
 
       {profileOpen && activeChildId && (
         <StudentProfileDialog studentId={activeChildId} close={() => setProfileOpen(false)} />
