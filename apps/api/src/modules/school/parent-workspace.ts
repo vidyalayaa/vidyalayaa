@@ -20,6 +20,8 @@ import { timetableRouter } from './timetable.js';
 import type { Actor } from '../../middleware/auth.js';
 import { subjectMaterialsRouter } from './materials.js';
 import { attendanceCalendarRouter } from './attendance-calendar.js';
+import { getGatewayPublicStatus } from './fees-gateway.js';
+import { computeDisplayStatus, groupFeesByMonth } from './fees-monthly.js';
 
 const childSelect = `SELECT s.id,s.student_code,s.first_name,s.last_name,s.date_of_birth::text,s.gender,s.email,s.status,s.profile_photo_id,d.details AS contact,
  (SELECT jsonb_build_object('class_id',c.id,'grade',c.grade,'section',c.section,'session_name',ac.name,
@@ -271,7 +273,7 @@ export function parentWorkspaceRouter(pool: pg.Pool) {
     },
     fees: {
       permission: 'fees.read',
-      sql: `SELECT f.id,f.fee_type,f.installment_label,f.amount_due,f.amount_paid,
+      sql: `SELECT f.id,f.academic_session_id,f.category,f.fee_type,f.installment_label,coalesce(f.base_amount,f.amount_due) AS base_amount,f.discount_amount,f.late_fee_amount,f.amount_due,f.amount_paid,
       CASE WHEN f.status='WAIVED' OR f.voided_at IS NOT NULL THEN 0 ELSE f.amount_due-f.amount_paid END AS balance,
       f.currency,f.due_on::text,CASE WHEN f.voided_at IS NOT NULL THEN 'VOIDED' ELSE f.status END AS status,ac.name AS academic_year
       FROM fee_records f LEFT JOIN academic_sessions ac ON ac.school_id=f.school_id AND ac.id=f.academic_session_id
@@ -279,9 +281,9 @@ export function parentWorkspaceRouter(pool: pg.Pool) {
     },
     payments: {
       permission: 'fees.read',
-      sql: `SELECT p.id,p.receipt_no,p.payment_date::text,p.amount,p.currency,p.payment_method,
+      sql: `SELECT p.id,p.receipt_no,p.payment_date::text,p.amount,p.currency,p.payment_method,p.reference,p.note,p.gateway_provider,p.gateway_payment_id,
       CASE WHEN EXISTS(SELECT FROM fee_payment_reversals r WHERE r.school_id=p.school_id AND r.payment_id=p.id) THEN 'REVERSED' ELSE 'PAID' END AS status
-      FROM fee_payments p WHERE p.school_id=$1 AND p.student_id=$2 ORDER BY p.payment_date DESC,p.id`,
+      FROM fee_payments p WHERE p.school_id=$1 AND p.student_id=$2 ORDER BY p.payment_date DESC,p.created_at DESC,p.id`,
     },
     reports: {
       permission: 'reports.export',
@@ -301,6 +303,7 @@ export function parentWorkspaceRouter(pool: pg.Pool) {
       permission: 'notifications.read',
       sql: `SELECT o.id,o.kind,o.created_at,
       o.payload->>'title' AS title,o.payload->>'body' AS body,o.payload->>'fee_type' AS fee_type,
+      o.payload->>'amount' AS amount,o.payload->>'receipt_no' AS receipt_no,o.payload->>'payment_method' AS payment_method,
       o.payload->>'attendance_status' AS attendance_status,o.payload->>'event_time' AS event_time
       FROM notification_outbox o WHERE o.school_id=$1 AND (o.student_id IS NULL OR o.student_id=$2)
       AND app.parent_record_access(o.school_id,'notice',o.id)
@@ -331,7 +334,93 @@ export function parentWorkspaceRouter(pool: pg.Pool) {
           await transaction(
             pool,
             a.context,
-            (tx) => paged(tx, q.sql, [a.context.schoolId, a.context.parentChildId], req.query),
+            async (tx) => {
+              const pageData = await paged(
+                tx,
+                q.sql,
+                [a.context.schoolId, a.context.parentChildId],
+                req.query,
+              );
+              if (section !== 'fees') return pageData;
+              const today = (
+                await tx.query<{ today: string }>(
+                  "SELECT to_char((now() AT TIME ZONE timezone)::date,'YYYY-MM-DD') AS today FROM schools WHERE id=$1",
+                  [a.context.schoolId],
+                )
+              ).rows[0].today;
+              const allRows = (
+                await tx.query<{
+                  id: string;
+                  student_id: string;
+                  student_label: string;
+                  academic_session_id: string;
+                  class_id: string | null;
+                  class_label: string | null;
+                  fee_type: string;
+                  category: string;
+                  installment_label: string | null;
+                  base_amount: string;
+                  discount_amount: string;
+                  late_fee_amount: string;
+                  amount_due: string;
+                  amount_paid: string;
+                  currency: string;
+                  due_on: string;
+                  status: string;
+                  voided_at: string | null;
+                }>(
+                  `SELECT f.id,f.student_id,'' AS student_label,f.academic_session_id,f.class_id,NULL AS class_label,
+                    f.fee_type,f.category,f.installment_label,coalesce(f.base_amount,f.amount_due) AS base_amount,
+                    f.discount_amount,f.late_fee_amount,f.amount_due,f.amount_paid,f.currency,f.due_on::text,f.status,f.voided_at
+                   FROM fee_records f
+                   WHERE f.school_id=$1 AND f.student_id=$2
+                   ORDER BY f.due_on,f.id`,
+                  [a.context.schoolId, a.context.parentChildId],
+                )
+              ).rows;
+              const enrichedData = pageData.data.map((row) => ({
+                ...row,
+                display_status: computeDisplayStatus(
+                  String(row.status),
+                  String(row.due_on),
+                  today,
+                  row.status === 'VOIDED' ? 'voided' : null,
+                ),
+              }));
+              const summaryRow = (
+                await tx.query(
+                  `SELECT coalesce(sum(coalesce(base_amount,amount_due)) FILTER(WHERE status<>'WAIVED' AND voided_at IS NULL),0)::text AS base_expected,
+                    coalesce(sum(discount_amount) FILTER(WHERE status<>'WAIVED' AND voided_at IS NULL),0)::text AS discount_total,
+                    coalesce(sum(late_fee_amount) FILTER(WHERE status<>'WAIVED' AND voided_at IS NULL),0)::text AS late_fee_total,
+                    coalesce(sum(amount_due) FILTER(WHERE status<>'WAIVED' AND voided_at IS NULL),0)::text AS total_due,
+                    coalesce(sum(amount_paid) FILTER(WHERE voided_at IS NULL),0)::text AS total_paid,
+                    coalesce(sum(amount_due-amount_paid) FILTER(WHERE status<>'WAIVED' AND voided_at IS NULL),0)::text AS balance,
+                    coalesce(sum(amount_due-amount_paid) FILTER(WHERE status IN ('UNPAID','PARTIAL') AND voided_at IS NULL AND due_on<$3::date),0)::text AS overdue,
+                    min(due_on) FILTER(WHERE status IN ('UNPAID','PARTIAL') AND voided_at IS NULL AND amount_due>amount_paid)::text AS next_due_on
+                   FROM fee_records
+                   WHERE school_id=$1 AND student_id=$2`,
+                  [a.context.schoolId, a.context.parentChildId, today],
+                )
+              ).rows[0];
+              const gateway = await getGatewayPublicStatus(tx, a.context.schoolId);
+              const pendingIntents = (
+                await tx.query(
+                  `SELECT id,provider,gateway_order_id,gateway_payment_id,amount,currency,status,payment_id,created_at
+                   FROM fee_payment_intents
+                   WHERE school_id=$1 AND student_id=$2
+                   ORDER BY created_at DESC LIMIT 10`,
+                  [a.context.schoolId, a.context.parentChildId],
+                )
+              ).rows;
+              return {
+                ...pageData,
+                data: enrichedData,
+                summary: summaryRow,
+                monthly: groupFeesByMonth(allRows, today),
+                pending_intents: pendingIntents,
+                gateway,
+              };
+            },
             true,
           ),
         );

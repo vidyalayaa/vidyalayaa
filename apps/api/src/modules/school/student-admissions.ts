@@ -4,6 +4,7 @@ import { audit, type Tx } from '../../lib/db.js';
 import { ApiError, notFound } from '../../lib/errors.js';
 import type { Actor } from '../../middleware/auth.js';
 import { validateBusiness } from './resources.js';
+import { autoAssessForStudent } from './fees.js';
 
 async function insert(
   tx: Tx,
@@ -56,6 +57,13 @@ export async function saveStudentAdmission(
     status: 'ACTIVE',
   });
   await audit(tx, a.context.schoolId, a.id, 'enrollments.create', 'enrollments', enrollment.id);
+  await autoAssessForStudent(
+    tx,
+    a,
+    student.id,
+    classroom.academic_session_id,
+    enrollment.class_id,
+  );
   const parents = [],
     connections = [];
   for (const guardian of b.guardians) {

@@ -58,6 +58,8 @@ export function messageFor(
         return `उपस्थिति में सुधार किया गया है (${String(payload.attendance_status)})। विवरण के लिए Vidyalayaa खोलें।`;
       case 'FEE_REMINDER':
         return `${payload.currency} ${(Number(payload.amount_due) - Number(payload.amount_paid)).toFixed(2)} का शुल्क ${String(payload.due_on).slice(0, 10)} तक देय है। विवरण के लिए Vidyalayaa खोलें।`;
+      case 'FEE_PAYMENT_RECEIVED':
+        return `शुल्क भुगतान (${payload.currency} ${Number(payload.amount || 0).toFixed(2)}, रसीद ${String(payload.receipt_no || '')}) प्राप्त हुआ। शेष राशि: ${payload.currency} ${Number(payload.balance_after || 0).toFixed(2)}। रसीद के लिए Vidyalayaa खोलें।`;
       case 'DEVICE_ALERT':
         return 'विद्यालय के NFC रीडर की जाँच आवश्यक है। विवरण के लिए Vidyalayaa खोलें।';
       case 'SUBSCRIPTION_UPDATE':
@@ -81,6 +83,8 @@ export function messageFor(
       return `Your school's subscription is ${String(payload.subscription_status).toLowerCase().replaceAll('_', ' ')}. Open Vidyalayaa to review billing and access.`;
     case 'FEE_REMINDER':
       return `A school fee balance of ${payload.currency} ${(Number(payload.amount_due) - Number(payload.amount_paid)).toFixed(2)} is due on ${String(payload.due_on).slice(0, 10)}. Open Vidyalayaa for details.`;
+    case 'FEE_PAYMENT_RECEIVED':
+      return `Fee payment of ${payload.currency} ${Number(payload.amount || 0).toFixed(2)} received (Receipt ${String(payload.receipt_no || '')}). Remaining balance: ${payload.currency} ${Number(payload.balance_after || 0).toFixed(2)}. Open Vidyalayaa to view your receipt.`;
     case 'DEVICE_ALERT':
       return 'A school NFC device needs attention. Open the Vidyalayaa device dashboard for details.';
     case 'ANNOUNCEMENT':

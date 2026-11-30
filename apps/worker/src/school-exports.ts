@@ -33,11 +33,18 @@ const tables = [
   'fee_structures',
   'fee_structure_sections',
   'fee_structure_items',
+  'fee_student_structures',
+  'fee_student_structure_items',
+  'fee_student_concessions',
+  'fee_adjustments',
+  'fee_gateway_configs',
   'fee_transport_routes',
   'fee_transport_assignments',
+  'fee_payment_intents',
   'fee_payments',
   'fee_payment_allocations',
   'fee_payment_reversals',
+  'fee_payment_corrections',
   'nfc_cards',
   'device_locations',
   'devices',
@@ -63,7 +70,14 @@ const tables = [
 ] as const;
 const json = (value: unknown) =>
   JSON.stringify(value, (_key, v) => (typeof v === 'bigint' ? v.toString() : v));
-const secretFields = new Set(['secret_hash', 'claim_code_hash', 'token_encrypted', 'token_hash']);
+const secretFields = new Set([
+  'secret_hash',
+  'claim_code_hash',
+  'token_encrypted',
+  'token_hash',
+  'secret_encrypted',
+  'webhook_secret_encrypted',
+]);
 export interface ExportFile {
   name: string;
   path: string;
@@ -181,6 +195,7 @@ export async function generateSchoolExport(
             const feeDateColumns: Record<string, string[]> = {
               fee_records: ['due_on'],
               fee_structure_items: ['first_due_on'],
+              fee_student_structure_items: ['first_due_on'],
               fee_transport_assignments: ['starts_on', 'ends_on', 'first_due_on', 'ended_on'],
               fee_payments: ['payment_date'],
             };

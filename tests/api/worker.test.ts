@@ -426,3 +426,63 @@ it('marks absence at school start and defers notifications while readers are off
     vi.useRealTimers();
   }
 });
+it('formats fee payment confirmation messages and runs automated late fees and due reminders idempotently', async () => {
+  expect(
+    messageFor(
+      'FEE_PAYMENT_RECEIVED',
+      { amount: '1250.00', currency: 'INR', receipt_no: 'ONL-42', balance_after: '500.00' },
+      'Asia/Kolkata',
+      'en-IN',
+    ),
+  ).toContain('ONL-42');
+  expect(
+    messageFor(
+      'FEE_PAYMENT_RECEIVED',
+      { amount: '1250.00', currency: 'INR', receipt_no: 'ONL-42', balance_after: '500.00' },
+      'Asia/Kolkata',
+      'hi-IN',
+    ),
+  ).toContain('ONL-42');
+
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-06-15T10:00:00Z'));
+
+  const overdueFeeId = crypto.randomUUID();
+  const upcomingFeeId = crypto.randomUUID();
+  await db.query(
+    `INSERT INTO fee_gateway_configs(school_id,provider,enabled,mode,auto_reminders,auto_late_fee,updated_by)
+     VALUES($1,'SIGNED_CHECKOUT',false,'TEST',true,'{"enabled":true,"mode":"FIXED","value":75,"grace_days":3}'::jsonb,$2)
+     ON CONFLICT(school_id) DO UPDATE SET auto_reminders=true,auto_late_fee=EXCLUDED.auto_late_fee,updated_by=$2`,
+    [f.schoolA, f.admin],
+  );
+  await db.query(
+    `INSERT INTO fee_records(id,school_id,student_id,academic_session_id,class_id,fee_type,amount_due,due_on,status)
+     VALUES
+      ($1,$3,$4,$5,$6,'Overdue June Tuition',1000,'2026-06-08','UNPAID'),
+      ($2,$3,$4,$5,$6,'Upcoming Exam Fee',500,'2026-06-18','UNPAID')`,
+    [overdueFeeId, upcomingFeeId, f.schoolA, f.student, f.session, f.classId],
+  );
+
+  await scheduledJobs(pools.worker, f.schoolA);
+  await scheduledJobs(pools.worker, f.schoolA);
+
+  const updatedOverdue = (
+    await db.query<{ amount_due: string; late_fee_amount: string }>(
+      'SELECT amount_due,late_fee_amount FROM fee_records WHERE id=$1',
+      [overdueFeeId],
+    )
+  ).rows[0];
+  expect(updatedOverdue.late_fee_amount).toBe('75.00');
+  expect(updatedOverdue.amount_due).toBe('1075.00');
+
+  const autoReminders = (
+    await db.query(
+      "SELECT dedupe_key FROM notification_outbox WHERE school_id=$1 AND dedupe_key LIKE 'AUTO_FEE_REMINDER:%'",
+      [f.schoolA],
+    )
+  ).rows;
+  expect(autoReminders.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(autoReminders.map((r) => r.dedupe_key)).size).toBe(autoReminders.length);
+
+  vi.useRealTimers();
+});

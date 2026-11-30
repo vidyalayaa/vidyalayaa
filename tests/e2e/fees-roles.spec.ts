@@ -65,27 +65,43 @@ for (const role of ['parent', 'student', 'principal', 'finance_staff'] as const)
         await page.goto(
           authAppURL + '/' + (role === 'finance_staff' ? 'finance' : role) + '/r/fee_records',
         );
-        await page
-          .getByRole('combobox', { name: 'Academic year', exact: true })
-          .selectOption(f.session);
-        await page.getByRole('combobox', { name: 'Student', exact: true }).selectOption(f.student);
-        await expect(page.getByRole('row').filter({ hasText: label })).toContainText('₹80.00');
-        await expect(page.getByRole('button', { name: 'Record payment', exact: true })).toHaveCount(
-          role === 'finance_staff' ? 1 : 0,
-        );
-        await expect(
-          page.getByRole('button', { name: 'Assign transport', exact: true }),
-        ).toHaveCount(role === 'finance_staff' ? 1 : 0);
-        const history = page.getByRole('article').filter({ hasText: saved.receipt.receipt_no });
-        await history.getByRole('button', { name: 'Receipt', exact: true }).click();
-        await expect(page.getByRole('dialog')).toContainText(label);
-        await expect(page.getByRole('dialog')).toContainText(saved.receipt.receipt_no);
-        await page.getByRole('dialog').getByRole('button', { name: 'Done', exact: true }).click();
         if (role === 'parent') {
+          await expect(page.getByText('₹80.00').first()).toBeVisible({ timeout: 15000 });
+          await expect(
+            page.getByRole('button', { name: 'Record payment', exact: true }),
+          ).toHaveCount(0);
+          await expect(
+            page.getByRole('button', { name: 'Assign transport', exact: true }),
+          ).toHaveCount(0);
           await expect(
             page.getByRole('button', { name: 'Class fee structures', exact: true }),
           ).toHaveCount(0);
+          await page
+            .getByRole('button', { name: 'Payment history & receipts', exact: true })
+            .click();
           await expect(page.getByRole('button', { name: 'Reverse', exact: true })).toHaveCount(0);
+          const row = page.getByRole('row').filter({ hasText: saved.receipt.receipt_no });
+          await row.getByRole('button', { name: 'View receipt', exact: true }).click();
+          await expect(page.getByRole('dialog')).toContainText(label);
+          await expect(page.getByRole('dialog')).toContainText(saved.receipt.receipt_no);
+          await page.getByRole('dialog').getByRole('button', { name: 'Done', exact: true }).click();
+        } else {
+          await page
+            .getByRole('combobox', { name: 'Academic year', exact: true })
+            .selectOption(f.session);
+          await page.getByRole('combobox', { name: 'Student', exact: true }).selectOption(f.student);
+          await expect(page.getByRole('row').filter({ hasText: label })).toContainText('₹80.00');
+          await expect(page.getByRole('button', { name: 'Record payment', exact: true })).toHaveCount(
+            role === 'finance_staff' ? 1 : 0,
+          );
+          await expect(
+            page.getByRole('button', { name: 'Assign transport', exact: true }),
+          ).toHaveCount(role === 'finance_staff' ? 1 : 0);
+          const history = page.getByRole('article').filter({ hasText: saved.receipt.receipt_no });
+          await history.getByRole('button', { name: 'Receipt', exact: true }).click();
+          await expect(page.getByRole('dialog')).toContainText(label);
+          await expect(page.getByRole('dialog')).toContainText(saved.receipt.receipt_no);
+          await page.getByRole('dialog').getByRole('button', { name: 'Done', exact: true }).click();
         }
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
           true,

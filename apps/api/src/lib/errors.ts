@@ -120,6 +120,8 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
         FEE_PAYMENT_INVALID: 'Check the payment date, account and retry key.',
         FEE_PAYMENT_UNBALANCED: 'Payment allocations must equal the receipt total.',
         FEE_PAYMENT_REVERSED: 'This payment was already reversed.',
+        FEE_ADJUSTMENT_INVALID:
+          'This fee adjustment cannot leave the net fee below the amount already paid or apply to a voided or waived fee.',
         FEE_REFERENCE_REQUIRED: 'Enter a transaction or cheque reference for this payment method.',
         FEE_RECEIPT_INVALID:
           'Use letters, numbers, hyphens, underscores or slashes in the receipt number.',

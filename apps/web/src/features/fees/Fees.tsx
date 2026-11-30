@@ -17,6 +17,19 @@ import FeeReceipt, { feeAmount } from './FeeReceipt';
 import CollectPayment from './CollectPayment';
 import FeeStructureForm, { type FeeClass, type FeeStructure } from './FeeStructureForm';
 import { RouteForm, TransportForm, FeeReason, type FeeRoute } from './TransportForms';
+import {
+  DownloadPdfButton,
+  MonthlyFeeGrid,
+  OnlinePaymentDialog,
+} from './FeeShared';
+import {
+  FeeAdjustmentDialog,
+  FeeConcessionDialog,
+  FeeGatewaySettingsPanel,
+  FeeStudentStructureDialog,
+  FeeUpdatePaymentDialog,
+} from './FeeAdminModals';
+import type { FeeGatewayStatus } from '@vidyalayaa/contracts';
 interface Session {
   id: string;
   name: string;
@@ -37,6 +50,50 @@ interface Report {
     payment_date: string;
     receipts: number;
     collected: string;
+  }[];
+  defaulters?: {
+    student_id: string;
+    student_name: string;
+    student_code: string;
+    class_label: string | null;
+    currency: string;
+    overdue_amount: string;
+    pending_amount: string;
+    total_outstanding: string;
+    overdue_count: number;
+    oldest_due_on: string;
+    last_payment_date: string | null;
+  }[];
+  monthly_analytics?: {
+    month: string;
+    currency: string;
+    expected: string;
+    collected: string;
+    outstanding: string;
+    overdue: string;
+    discounts: string;
+    late_fees: string;
+  }[];
+  class_breakdown?: {
+    class_id: string | null;
+    class_label: string;
+    currency: string;
+    students_count: number;
+    expected: string;
+    collected: string;
+    outstanding: string;
+    overdue: string;
+  }[];
+  method_breakdown?: {
+    payment_method: string;
+    currency: string;
+    payments_count: number;
+    total_amount: string;
+  }[];
+  adjustments_summary?: {
+    kind: string;
+    count: number;
+    total_amount: string;
   }[];
   records: Page<FeeAssessment>;
 }
@@ -70,12 +127,14 @@ function AssessmentTable({
   manage,
   onVoid,
   onRemind,
+  onAdjust,
 }: {
   rows: FeeAssessment[];
   today: string;
   manage: boolean;
   onVoid: (f: FeeAssessment) => void;
   onRemind?: (f: FeeAssessment) => void;
+  onAdjust?: (f: FeeAssessment) => void;
 }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-stone-200">
@@ -118,6 +177,12 @@ function AssessmentTable({
                   <strong className="font-medium">{f.fee_type}</strong>
                   <span className="mt-1 block text-xs text-stone-500">
                     {f.installment_label || f.category}
+                    {Number(f.discount_amount || 0) > 0
+                      ? ` · Discount -${feeAmount(f.discount_amount!, f.currency)}`
+                      : ''}
+                    {Number(f.late_fee_amount || 0) > 0
+                      ? ` · Late fee +${feeAmount(f.late_fee_amount!, f.currency)}`
+                      : ''}
                   </span>
                 </td>
                 <td className="p-3">{day(f.due_on)}</td>
@@ -128,23 +193,30 @@ function AssessmentTable({
                 </td>
                 <td className="p-3">
                   <span
-                    className={`whitespace-nowrap rounded-full px-2 py-1 text-xs ${status === 'Overdue' ? 'bg-rose-50 text-rose-800' : status === 'Paid' ? 'bg-lime-100 text-lime-900' : 'bg-stone-100 text-stone-700'}`}
+                    className={`whitespace-nowrap rounded-full px-2 py-1 text-xs ${status === 'Overdue' ? 'bg-rose-50 text-rose-800' : status === 'Paid' ? 'bg-lime-100 text-lime-900' : status === 'Partially paid' ? 'bg-amber-50 text-amber-800' : 'bg-stone-100 text-stone-700'}`}
                   >
                     {status}
                   </span>
                 </td>
                 {manage && (
                   <td className="p-3">
-                    {onRemind && !f.voided_at && !['PAID', 'WAIVED'].includes(f.status) && (
-                      <Button size="sm" variant="outline" onClick={() => onRemind(f)}>
-                        Remind
-                      </Button>
-                    )}
-                    {!f.voided_at && f.status !== 'WAIVED' && Number(f.amount_paid) === 0 && (
-                      <Button size="sm" variant="ghost" onClick={() => onVoid(f)}>
-                        Void
-                      </Button>
-                    )}
+                    <div className="flex flex-wrap gap-1.5">
+                      {onAdjust && !f.voided_at && f.status !== 'WAIVED' && (
+                        <Button size="sm" variant="outline" onClick={() => onAdjust(f)}>
+                          Adjust
+                        </Button>
+                      )}
+                      {onRemind && !f.voided_at && !['PAID', 'WAIVED'].includes(f.status) && (
+                        <Button size="sm" variant="outline" onClick={() => onRemind(f)}>
+                          Remind
+                        </Button>
+                      )}
+                      {!f.voided_at && f.status !== 'WAIVED' && Number(f.amount_paid) === 0 && (
+                        <Button size="sm" variant="ghost" onClick={() => onVoid(f)}>
+                          Void
+                        </Button>
+                      )}
+                    </div>
                   </td>
                 )}
               </tr>
@@ -181,6 +253,12 @@ export default function Fees() {
     [transportOpen, setTransportOpen] = useState(false),
     [payOpen, setPayOpen] = useState(false),
     [receipt, setReceipt] = useState<FeePayment>(),
+    [adjustFee, setAdjustFee] = useState<FeeAssessment>(),
+    [concessionOpen, setConcessionOpen] = useState(false),
+    [studentPlanOpen, setStudentPlanOpen] = useState(false),
+    [updatePayment, setUpdatePayment] = useState<FeePayment>(),
+    [onlinePayOpen, setOnlinePayOpen] = useState(false),
+    [onlinePayIds, setOnlinePayIds] = useState<string[] | undefined>(),
     [action, setAction] = useState<{ endpoint: string; title: string; transport?: boolean }>(),
     [message, setMessage] = useState(''),
     [error, setError] = useState(''),
@@ -188,7 +266,8 @@ export default function Fees() {
   const allowed = !!a.me?.school?.permissions.includes('fees.read');
   const options = useQuery({
     queryKey: [a.school, 'fee-options'],
-    queryFn: () => api<{ sessions: Session[]; classes: FeeClass[] }>('/fees/options'),
+    queryFn: () =>
+      api<{ sessions: Session[]; classes: FeeClass[]; gateway?: FeeGatewayStatus }>('/fees/options'),
     enabled: allowed,
   });
   useEffect(() => {
@@ -245,7 +324,7 @@ export default function Fees() {
   const report = useQuery({
     queryKey: [a.school, 'fee-report', reportParams],
     queryFn: () => api<Report>('/fees/reports?' + reportParams),
-    enabled: allowed && staff && !!year && (tab === 'reports' || tab === 'students'),
+    enabled: allowed && staff && !!year && (tab === 'reports' || (tab === 'students' && !studentId)),
   });
   const today = new Intl.DateTimeFormat('en-CA', {
     timeZone: a.me?.school?.timezone || 'Asia/Kolkata',
@@ -345,6 +424,7 @@ export default function Fees() {
             ['structures', 'Class fee structures'],
             ['transport', 'Transport routes'],
             ['reports', 'Dashboard & reports'],
+            ['gateway', 'Gateway & automation'],
           ].map(([key, label]) => (
             <button
               key={key}
@@ -515,8 +595,45 @@ export default function Fees() {
                       {statement.data.student.student_code} · {session?.name}
                     </p>
                   </div>
-                  {manage && (
+                  {manage ? (
                     <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="outline"
+                        disabled={busy || !year}
+                        onClick={async () => {
+                          setBusy(true);
+                          setError('');
+                          setMessage('');
+                          try {
+                            const res = await api<{ total_created: number }>(
+                              '/fees/assessments/auto-generate',
+                              {
+                                method: 'POST',
+                                body: JSON.stringify({
+                                  academic_session_id: year,
+                                  student_id: studentId,
+                                }),
+                              },
+                            );
+                            await qc.invalidateQueries({ queryKey: [a.school] });
+                            setMessage(
+                              `Auto-generation checked: ${res.total_created} new fee installments created.`,
+                            );
+                          } catch (e) {
+                            setError((e as Error).message);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Auto-generate dues
+                      </Button>
+                      <Button variant="outline" onClick={() => setStudentPlanOpen(true)}>
+                        Student plan
+                      </Button>
+                      <Button variant="outline" onClick={() => setConcessionOpen(true)}>
+                        Add concession
+                      </Button>
                       <Button variant="outline" onClick={() => setTransportOpen(true)}>
                         <Bus size={15} />
                         Assign transport
@@ -537,9 +654,39 @@ export default function Fees() {
                         Record payment
                       </Button>
                     </div>
+                  ) : (
+                    role === 'parent' &&
+                    statement.data.gateway?.enabled &&
+                    statement.data.assessments.some(
+                      (f) =>
+                        !f.voided_at &&
+                        f.status !== 'WAIVED' &&
+                        Number(f.amount_due) > Number(f.amount_paid),
+                    ) && (
+                      <Button
+                        variant="lime"
+                        onClick={() => {
+                          setOnlinePayIds(undefined);
+                          setOnlinePayOpen(true);
+                        }}
+                      >
+                        <Wallet size={15} />
+                        Pay online
+                      </Button>
+                    )
                   )}
                 </div>
                 <FeeTotals rows={statement.data.summary} />
+                {!!statement.data.monthly?.length && (
+                  <MonthlyFeeGrid
+                    monthly={statement.data.monthly}
+                    gatewayEnabled={!manage && role === 'parent' && statement.data.gateway?.enabled}
+                    onPayOnline={(ids) => {
+                      setOnlinePayIds(ids);
+                      setOnlinePayOpen(true);
+                    }}
+                  />
+                )}
                 <section
                   className="rounded-2xl border border-stone-200 bg-surface p-5"
                   aria-label="Upcoming fee installments"
@@ -586,7 +733,8 @@ export default function Fees() {
                     rows={statement.data.assessments.filter((f) => f.category !== 'TRANSPORT')}
                     today={today}
                     manage={manage}
-                    onRemind={role === 'school_admin' ? remind : undefined}
+                    onRemind={role === 'school_admin' || role === 'finance_staff' ? remind : undefined}
+                    onAdjust={manage ? (f) => setAdjustFee(f) : undefined}
                     onVoid={(f) =>
                       setAction({
                         endpoint: `/fees/assessments/${f.id}/void`,
@@ -608,7 +756,8 @@ export default function Fees() {
                     rows={statement.data.assessments.filter((f) => f.category === 'TRANSPORT')}
                     today={today}
                     manage={manage}
-                    onRemind={role === 'school_admin' ? remind : undefined}
+                    onRemind={role === 'school_admin' || role === 'finance_staff' ? remind : undefined}
+                    onAdjust={manage ? (f) => setAdjustFee(f) : undefined}
                     onVoid={(f) =>
                       setAction({
                         endpoint: `/fees/assessments/${f.id}/void`,
@@ -680,11 +829,21 @@ export default function Fees() {
                               <p className="mt-1 text-rose-700">Reversed: {p.reversal_reason}</p>
                             )}
                           </div>
-                          <div className="flex gap-2">
+                          <div className="flex flex-wrap gap-2">
                             <Button size="sm" variant="outline" onClick={() => setReceipt(p)}>
                               <Receipt size={14} />
                               Receipt
                             </Button>
+                            <DownloadPdfButton paymentId={p.id} receiptNo={p.receipt_no} />
+                            {manage && !p.reversed_at && p.kind === 'PAYMENT' && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setUpdatePayment(p)}
+                              >
+                                Update
+                              </Button>
+                            )}
                             {manage && !p.reversed_at && (
                               <Button
                                 size="sm"
@@ -705,6 +864,73 @@ export default function Fees() {
                     </div>
                   )}
                 </section>
+                {(!!statement.data.concessions?.length ||
+                  !!statement.data.adjustments?.length) && (
+                  <section className="space-y-3">
+                    <h3 className="text-lg font-semibold">
+                      Scholarships, concessions, discounts & late fees
+                    </h3>
+                    {statement.data.concessions?.map((c) => (
+                      <div
+                        key={c.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-surface p-3 text-sm"
+                      >
+                        <div>
+                          <strong>{c.title}</strong> ({c.kind} ·{' '}
+                          {c.mode === 'PERCENTAGE' ? `${c.value}%` : feeAmount(c.value)} ·{' '}
+                          {c.category || 'All categories'})
+                          <p className="text-xs text-stone-500">
+                            {c.reason} · {c.active ? 'Active' : 'Deactivated'}
+                          </p>
+                        </div>
+                        {manage && c.active && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              setAction({
+                                endpoint: `/fees/concessions/${c.id}/deactivate`,
+                                title: 'Deactivate student concession',
+                              })
+                            }
+                          >
+                            Deactivate
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                    {statement.data.adjustments?.map((adj) => (
+                      <div
+                        key={adj.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-surface p-3 text-sm"
+                      >
+                        <div>
+                          <strong>{adj.title}</strong> ({adj.kind.replaceAll('_', ' ')} ·{' '}
+                          {adj.kind === 'LATE_FEE' ? '+' : '-'}
+                          {feeAmount(adj.amount)} on {adj.fee_type})
+                          <p className="text-xs text-stone-500">
+                            {adj.reason}
+                            {adj.reversed_at ? ` · Reversed: ${adj.reversal_reason}` : ''}
+                          </p>
+                        </div>
+                        {manage && !adj.reversed_at && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              setAction({
+                                endpoint: `/fees/adjustments/${adj.id}/reverse`,
+                                title: 'Reverse fee adjustment',
+                              })
+                            }
+                          >
+                            Reverse
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </section>
+                )}
               </>
             )
           )}
@@ -766,13 +992,44 @@ export default function Fees() {
                     ))}
                   </div>
                   {manage && (
-                    <div className="rounded-xl border border-lime-200 bg-lime-50 p-4">
-                      <p className="mb-3 text-sm">
+                    <div className="flex flex-wrap gap-2 rounded-xl border border-lime-200 bg-lime-50 p-4">
+                      <p className="w-full text-sm">
                         Select a section above, optionally select a student, then preview and assess
                         installments. Existing matching charges are skipped.
                       </p>
                       <Button variant="lime" disabled={!selectedClass || busy} onClick={assessment}>
                         {busy ? 'Preparing…' : 'Preview & assess fees'}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        disabled={!selectedClass || busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          setError('');
+                          setMessage('');
+                          try {
+                            const res = await api<{ total_created: number }>(
+                              '/fees/assessments/auto-generate',
+                              {
+                                method: 'POST',
+                                body: JSON.stringify({
+                                  academic_session_id: year,
+                                  class_id: classId,
+                                }),
+                              },
+                            );
+                            await qc.invalidateQueries({ queryKey: [a.school] });
+                            setMessage(
+                              `Auto-generated ${res.total_created} fee installments for selected section.`,
+                            );
+                          } catch (e) {
+                            setError((e as Error).message);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Run auto-generation
                       </Button>
                     </div>
                   )}
@@ -915,7 +1172,12 @@ export default function Fees() {
                 <FeeTotals rows={report.data.summary} />
                 <h3 className="text-lg font-semibold">Date-wise verified collection</h3>
                 {report.data.collections.length ? (
-                  <div className="overflow-x-auto">
+                  <div
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Date-wise verified collections"
+                    className="overflow-x-auto"
+                  >
                     <table className="w-full text-left text-sm">
                       <thead>
                         <tr>
@@ -978,9 +1240,149 @@ export default function Fees() {
                   pageSize={report.data.records.page_size}
                   onPage={setReportPage}
                 />
+                {!!report.data.defaulters?.length && (
+                  <div className="space-y-2">
+                    <h3 className="text-lg font-semibold">Fee defaulters & overdue accounts</h3>
+                    <div
+                      tabIndex={0}
+                      role="region"
+                      aria-label="Fee defaulters and overdue accounts"
+                      className="overflow-x-auto rounded-xl border border-stone-200 bg-surface"
+                    >
+                      <table className="w-full min-w-[600px] text-left text-sm">
+                        <thead className="bg-stone-50">
+                          <tr>
+                            {[
+                              'Student',
+                              'Class',
+                              'Overdue',
+                              'Total balance',
+                              'Oldest due',
+                              'Last payment',
+                            ].map((c) => (
+                              <th key={c} className="p-3 font-medium">
+                                {c}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {report.data.defaulters.map((d) => (
+                            <tr
+                              key={d.student_id}
+                              className="border-t border-stone-100 hover:bg-lime-50"
+                            >
+                              <td className="p-3">
+                                <button
+                                  type="button"
+                                  className="text-left font-semibold hover:underline"
+                                  onClick={() => {
+                                    setStudentId(d.student_id);
+                                    setTab('students');
+                                  }}
+                                >
+                                  {d.student_name}
+                                </button>
+                                <span className="block text-xs text-stone-500">
+                                  {d.student_code}
+                                </span>
+                              </td>
+                              <td className="p-3">{d.class_label || '—'}</td>
+                              <td className="p-3 font-medium text-rose-700">
+                                {feeAmount(d.overdue_amount, d.currency)} ({d.overdue_count})
+                              </td>
+                              <td className="p-3">{feeAmount(d.total_outstanding, d.currency)}</td>
+                              <td className="p-3">{day(d.oldest_due_on)}</td>
+                              <td className="p-3">
+                                {d.last_payment_date ? day(d.last_payment_date) : 'None'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+                {!!report.data.monthly_analytics?.length && (
+                  <div className="space-y-2">
+                    <h3 className="text-lg font-semibold">Month-wise fee analytics</h3>
+                    <div
+                      tabIndex={0}
+                      role="region"
+                      aria-label="Month-wise fee analytics"
+                      className="overflow-x-auto rounded-xl border border-stone-200 bg-surface"
+                    >
+                      <table className="w-full min-w-[600px] text-left text-sm">
+                        <thead className="bg-stone-50">
+                          <tr>
+                            {['Month', 'Expected', 'Collected', 'Outstanding', 'Overdue', 'Discounts', 'Late fees'].map(
+                              (c) => (
+                                <th key={c} className="p-3 font-medium">
+                                  {c}
+                                </th>
+                              ),
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {report.data.monthly_analytics.map((m) => (
+                            <tr key={m.month} className="border-t border-stone-100">
+                              <td className="p-3 font-medium">{m.month}</td>
+                              <td className="p-3">{feeAmount(m.expected, m.currency)}</td>
+                              <td className="p-3 text-lime-800">{feeAmount(m.collected, m.currency)}</td>
+                              <td className="p-3">{feeAmount(m.outstanding, m.currency)}</td>
+                              <td className="p-3 text-rose-700">{feeAmount(m.overdue, m.currency)}</td>
+                              <td className="p-3">{feeAmount(m.discounts, m.currency)}</td>
+                              <td className="p-3">{feeAmount(m.late_fees, m.currency)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+                {!!report.data.method_breakdown?.length && (
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    {report.data.method_breakdown.map((mb) => (
+                      <div
+                        key={mb.payment_method}
+                        className="rounded-xl border border-stone-200 bg-surface p-4 text-sm"
+                      >
+                        <p className="text-xs text-stone-500">
+                          {mb.payment_method.replaceAll('_', ' ')} ({mb.payments_count} receipts)
+                        </p>
+                        <p className="mt-1 font-semibold">
+                          {feeAmount(mb.total_amount, mb.currency)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </>
             )
           )}
+        </section>
+      )}
+      {tab === 'gateway' && staff && options.data && (
+        <section className="space-y-4">
+          <FeeGatewaySettingsPanel
+            initial={
+              options.data.gateway || {
+                enabled: false,
+                provider: null,
+                mode: null,
+                public_key: '',
+                checkout_url: '',
+                auto_reminders: true,
+                auto_late_fee: null,
+              }
+            }
+            isAdmin={role === 'school_admin'}
+            onSaved={async (msg) => {
+              await qc.invalidateQueries({ queryKey: [a.school] });
+              setMessage(msg);
+            }}
+          />
         </section>
       )}
       {structureOpen && session && (
@@ -1025,6 +1427,76 @@ export default function Fees() {
         />
       )}
       {action && <FeeReason {...action} close={() => setAction(undefined)} />}
+      {adjustFee && (
+        <FeeAdjustmentDialog
+          fee={adjustFee}
+          onClose={() => setAdjustFee(undefined)}
+          onSaved={async (msg) => {
+            setAdjustFee(undefined);
+            await qc.invalidateQueries({ queryKey: [a.school] });
+            setMessage(msg);
+          }}
+        />
+      )}
+      {concessionOpen && studentId && year && (
+        <FeeConcessionDialog
+          studentId={studentId}
+          academicSessionId={year}
+          onClose={() => setConcessionOpen(false)}
+          onSaved={async (msg) => {
+            setConcessionOpen(false);
+            await qc.invalidateQueries({ queryKey: [a.school] });
+            setMessage(msg);
+          }}
+        />
+      )}
+      {studentPlanOpen && studentId && session && statement.data && (
+        <FeeStudentStructureDialog
+          studentId={studentId}
+          academicSessionId={year}
+          expectedVersion={
+            statement.data.student_structures?.reduce(
+              (m, s) => Math.max(m, Number((s as { version?: number }).version || 0)),
+              0,
+            ) || 0
+          }
+          defaultStart={day(session.starts_on)}
+          onClose={() => setStudentPlanOpen(false)}
+          onSaved={async (msg) => {
+            setStudentPlanOpen(false);
+            await qc.invalidateQueries({ queryKey: [a.school] });
+            setMessage(msg);
+          }}
+        />
+      )}
+      {updatePayment && (
+        <FeeUpdatePaymentDialog
+          payment={updatePayment}
+          isAdmin={role === 'school_admin'}
+          today={today}
+          onClose={() => setUpdatePayment(undefined)}
+          onSaved={async (msg) => {
+            setUpdatePayment(undefined);
+            await qc.invalidateQueries({ queryKey: [a.school] });
+            setMessage(msg);
+          }}
+        />
+      )}
+      {onlinePayOpen && statement.data?.gateway?.enabled && studentId && year && (
+        <OnlinePaymentDialog
+          open={onlinePayOpen}
+          studentId={studentId}
+          academicSessionId={year}
+          fees={statement.data.assessments}
+          initialSelectedIds={onlinePayIds}
+          gateway={statement.data.gateway}
+          onClose={() => setOnlinePayOpen(false)}
+          onSettled={async () => {
+            await qc.invalidateQueries({ queryKey: [a.school] });
+            setMessage('Online payment verified and receipt issued.');
+          }}
+        />
+      )}
     </>
   );
 }

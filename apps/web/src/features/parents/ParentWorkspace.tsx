@@ -1,8 +1,23 @@
 import { useEffect, useState } from 'react';
 import { useLocation, useSearchParams, Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import type { ParentChild, ParentPage, ParentSection } from '@vidyalayaa/contracts';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type {
+  FeeAssessment,
+  FeeGatewayStatus,
+  FeeMonthlyStatus,
+  ParentChild,
+  ParentPage,
+  ParentSection,
+} from '@vidyalayaa/contracts';
 import { api, downloadReport, useAuth } from '../../lib/auth';
+import {
+  DownloadPdfButton,
+  feeStatusBadgeClass,
+  MonthlyFeeGrid,
+  normalizeFeeStatusLabel,
+  OnlinePaymentDialog,
+} from '../fees/FeeShared';
+import { feeAmount } from '../fees/FeeReceipt';
 import { schoolPath } from '../../lib/portals';
 import { display, label } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
@@ -193,6 +208,11 @@ function ParentSectionView({
       ) : (
         <ParentRecords child={child} section={section} base={base} />
       )}
+      {section === 'home' && a.me?.school?.permissions.includes('fees.read') && (
+        <div className="mt-6">
+          <ParentHomeFeeSummary child={child} base={base} />
+        </div>
+      )}
       {section === 'home' && (
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {[
@@ -322,18 +342,35 @@ function ParentRecords({
   base: string;
 }) {
   const a = useAuth(),
+    qc = useQueryClient(),
     [page, setPage] = useState(1),
     [material, setMaterial] = useState<MaterialSubject>(),
     [tab, setTab] = useState('fees'),
     [action, setAction] = useState<Row | null>(null),
     [report, setReport] = useState(false),
+    [payIds, setPayIds] = useState<string[] | undefined>(),
+    [payOpen, setPayOpen] = useState(false),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState('');
   const resource = section === 'fees' ? tab : section;
+  type ParentFeePage = ParentPage<Row> & {
+    summary?: {
+      base_expected?: string;
+      discount_total?: string;
+      late_fee_total?: string;
+      total_due?: string;
+      total_paid?: string;
+      balance?: string;
+      overdue?: string;
+      next_due_on?: string | null;
+    };
+    monthly?: FeeMonthlyStatus[];
+    gateway?: FeeGatewayStatus | null;
+  };
   const q = useQuery({
     queryKey: [a.school, 'parent-records', child.id, resource, page],
-    queryFn: () => api<ParentPage<Row>>(`${base}/${resource}?page=${page}&page_size=25`),
+    queryFn: () => api<ParentFeePage>(`${base}/${resource}?page=${page}&page_size=25`),
     refetchInterval: ['reports', 'notifications'].includes(section) ? 15000 : false,
   });
   async function run(fn: () => Promise<unknown>) {
@@ -380,19 +417,67 @@ function ParentRecords({
         </Button>
       )}
       {section === 'fees' && (
-        <div className="mb-4 flex gap-2">
-          {['fees', 'payments'].map((t) => (
-            <Button
-              variant={tab === t ? 'lime' : 'outline'}
-              key={t}
-              onClick={() => {
-                setTab(t);
-                setPage(1);
+        <div className="mb-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-2">
+              {['fees', 'payments'].map((t) => (
+                <Button
+                  variant={tab === t ? 'lime' : 'outline'}
+                  key={t}
+                  onClick={() => {
+                    setTab(t);
+                    setPage(1);
+                  }}
+                >
+                  {t === 'fees' ? 'Fee statement' : 'Payment history & receipts'}
+                </Button>
+              ))}
+            </div>
+            {tab === 'fees' &&
+              q.data?.gateway?.enabled &&
+              Number(q.data?.summary?.balance || 0) > 0 && (
+                <Button
+                  variant="lime"
+                  onClick={() => {
+                    setPayIds(undefined);
+                    setPayOpen(true);
+                  }}
+                >
+                  Pay online
+                </Button>
+              )}
+          </div>
+          {tab === 'fees' && q.data?.summary && (
+            <div className="grid gap-3 sm:grid-cols-5">
+              {[
+                ['Total fees', q.data.summary.total_due || '0'],
+                ['Amount paid', q.data.summary.total_paid || '0'],
+                ['Remaining balance', q.data.summary.balance || '0'],
+                ['Overdue', q.data.summary.overdue || '0'],
+              ].map(([lbl, val]) => (
+                <div key={String(lbl)} className="rounded-2xl border border-line bg-surface p-4">
+                  <p className="text-xs text-stone-500">{lbl}</p>
+                  <p className="mt-1 text-lg font-semibold">{feeAmount(String(val))}</p>
+                </div>
+              ))}
+              <div className="rounded-2xl border border-line bg-surface p-4">
+                <p className="text-xs text-stone-500">Next due date</p>
+                <p className="mt-1 text-lg font-semibold">
+                  {q.data.summary.next_due_on || 'All settled'}
+                </p>
+              </div>
+            </div>
+          )}
+          {tab === 'fees' && !!q.data?.monthly?.length && (
+            <MonthlyFeeGrid
+              monthly={q.data.monthly}
+              gatewayEnabled={q.data.gateway?.enabled}
+              onPayOnline={(ids) => {
+                setPayIds(ids);
+                setPayOpen(true);
               }}
-            >
-              {t === 'fees' ? 'Fee statement' : 'Payment history & receipts'}
-            </Button>
-          ))}
+            />
+          )}
         </div>
       )}
       {section === 'notifications' && (
@@ -468,7 +553,12 @@ function ParentRecords({
                 {String(row.title || label(String(row.kind || 'School update')))}
               </h2>
               <p className="mt-2 whitespace-pre-wrap break-words text-sm">
-                {String(row.body || row.fee_type || label(String(row.attendance_status || '')))}
+                {String(
+                  row.body ||
+                    (row.kind === 'FEE_PAYMENT_RECEIVED'
+                      ? `Payment received: ₹${Number(row.amount || 0).toFixed(2)}${row.receipt_no ? ` · Receipt ${String(row.receipt_no)}` : ''}`
+                      : row.fee_type || label(String(row.attendance_status || ''))),
+                )}
               </p>
               <p className="mt-3 text-xs text-stone-500">
                 {row.subject ? String(row.subject) + ' · ' : ''}
@@ -499,7 +589,12 @@ function ParentRecords({
           ))}
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-2xl border border-line bg-surface">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label={label(resource)}
+          className="overflow-x-auto rounded-2xl border border-line bg-surface"
+        >
           <table className="w-full text-left text-sm">
             <thead>
               <tr>
@@ -519,7 +614,15 @@ function ParentRecords({
                   {columns[resource]?.map((c) => (
                     <td className="p-4" key={c}>
                       {/status$/.test(c) ? (
-                        <Badge>{String(row[c] || 'Not recorded')}</Badge>
+                        resource === 'fees' ? (
+                          <span
+                            className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${feeStatusBadgeClass(String(row.display_status || row[c] || 'PENDING'))}`}
+                          >
+                            {normalizeFeeStatusLabel(String(row.display_status || row[c] || 'PENDING'))}
+                          </span>
+                        ) : (
+                          <Badge>{String(row[c] || 'Not recorded')}</Badge>
+                        )
                       ) : row[c] == null ? (
                         '—'
                       ) : /_at$/.test(c) ? (
@@ -560,24 +663,30 @@ function ParentRecords({
                   )}
                   {resource === 'payments' && (
                     <td className="p-4">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() =>
-                          run(async () => {
-                            const payment = await api<{
-                              receipt_snapshot: Record<string, unknown>;
-                            }>(`/fees/payments/${row.id}`);
-                            setAction({
-                              id: String(row.id),
-                              receipt: JSON.stringify(payment.receipt_snapshot),
-                            });
-                          })
-                        }
-                      >
-                        View receipt
-                      </Button>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() =>
+                            run(async () => {
+                              const payment = await api<{
+                                receipt_snapshot: Record<string, unknown>;
+                              }>(`/fees/payments/${row.id}`);
+                              setAction({
+                                id: String(row.id),
+                                receipt: JSON.stringify(payment.receipt_snapshot),
+                              });
+                            })
+                          }
+                        >
+                          View receipt
+                        </Button>
+                        <DownloadPdfButton
+                          paymentId={String(row.id)}
+                          receiptNo={String(row.receipt_no || row.id)}
+                        />
+                      </div>
                     </td>
                   )}
                 </tr>
@@ -634,6 +743,24 @@ function ParentRecords({
         />
       )}
       {action && resource === 'payments' && <Receipt row={action} close={() => setAction(null)} />}
+      {payOpen && q.data?.gateway?.enabled && !!q.data?.monthly?.length && (
+        <OnlinePaymentDialog
+          open={payOpen}
+          studentId={child.id}
+          academicSessionId={
+            q.data.monthly[0].fees[0]?.academic_session_id ||
+            String((rows[0] as { academic_session_id?: string } | undefined)?.academic_session_id || '')
+          }
+          fees={q.data.monthly.flatMap((m) => m.fees as FeeAssessment[])}
+          initialSelectedIds={payIds}
+          gateway={q.data.gateway}
+          onClose={() => setPayOpen(false)}
+          onSettled={() => {
+            setNotice('Payment verified and receipt generated.');
+            void qc.invalidateQueries({ queryKey: [a.school] });
+          }}
+        />
+      )}
       {report && (
         <ActionDialog
           open
@@ -692,6 +819,163 @@ function Receipt({ row, close }: { row: Row; close: () => void }) {
           </p>
         ))}
       </div>
+      <div className="mt-6 flex justify-end gap-2">
+        <DownloadPdfButton
+          paymentId={String(row.id)}
+          receiptNo={String(receipt.receipt_no || row.id)}
+        />
+        <Button variant="lime" onClick={close}>
+          Done
+        </Button>
+      </div>
     </Dialog>
+  );
+}
+
+function ParentHomeFeeSummary({ child, base }: { child: ParentChild; base: string }) {
+  const a = useAuth(),
+    qc = useQueryClient(),
+    [payOpen, setPayOpen] = useState(false);
+
+  const feesQuery = useQuery({
+    queryKey: [a.school, 'parent-home-fees', child.id],
+    queryFn: () =>
+      api<{
+        data: (Row & { academic_session_id?: string; display_status?: string })[];
+        summary?: {
+          total_due: string;
+          total_paid: string;
+          balance: string;
+          overdue?: string;
+          next_due_on?: string | null;
+        };
+        monthly?: FeeMonthlyStatus[];
+        gateway?: FeeGatewayStatus;
+      }>(`${base}/fees?page_size=100`),
+    refetchInterval: 30000,
+  });
+
+  const paymentsQuery = useQuery({
+    queryKey: [a.school, 'parent-home-payments', child.id],
+    queryFn: () =>
+      api<{
+        data: {
+          id: string;
+          receipt_no: string;
+          payment_date: string;
+          amount: string;
+          currency: string;
+          payment_method: string;
+          status: string;
+        }[];
+      }>(`${base}/payments?page_size=5`),
+    refetchInterval: 30000,
+  });
+
+  const monthly = feesQuery.data?.monthly || [];
+  const summary = feesQuery.data?.summary;
+  const gateway = feesQuery.data?.gateway;
+  const recentPayment = paymentsQuery.data?.data.find((p) => p.status !== 'REVERSED');
+  const payableAssessments = monthly.flatMap((m) =>
+    m.fees.filter(
+      (f) => !f.voided_at && f.status !== 'WAIVED' && Number(f.amount_due) > Number(f.amount_paid),
+    ),
+  ) as FeeAssessment[];
+  const currency = monthly[0]?.currency || recentPayment?.currency || 'INR';
+
+  return (
+    <Panel
+      title="Monthly fee status & payments"
+      subtitle="Live fee dues, payment status, receipts and online payments."
+      action={
+        <Link
+          className="text-sm font-medium text-lime-800 hover:underline"
+          to={schoolPath('/r/fee_records', 'parent') + '?child_id=' + child.id}
+        >
+          Full ledger →
+        </Link>
+      }
+    >
+      {feesQuery.isLoading ? (
+        <div className="p-5">
+          <Loading />
+        </div>
+      ) : feesQuery.error ? (
+        <div className="p-5">
+          <ErrorState error={feesQuery.error} retry={() => feesQuery.refetch()} />
+        </div>
+      ) : !summary || (!monthly.length && Number(summary.total_due || 0) === 0) ? (
+        <p className="p-5 text-sm text-stone-500">
+          No fee dues recorded for this student yet.
+        </p>
+      ) : (
+        <div className="space-y-4 p-5">
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border border-stone-200 p-3 text-sm">
+              <span className="block text-xs text-stone-500">Total fees</span>
+              <strong className="mt-1 block">{feeAmount(summary.total_due, currency)}</strong>
+            </div>
+            <div className="rounded-xl border border-stone-200 p-3 text-sm">
+              <span className="block text-xs text-stone-500">Paid</span>
+              <strong className="mt-1 block text-lime-800">
+                {feeAmount(summary.total_paid, currency)}
+              </strong>
+            </div>
+            <div className="rounded-xl border border-stone-200 p-3 text-sm">
+              <span className="block text-xs text-stone-500">Balance</span>
+              <strong
+                className={`mt-1 block ${Number(summary.balance) > 0 ? 'text-rose-700' : 'text-stone-900'}`}
+              >
+                {feeAmount(summary.balance, currency)}
+              </strong>
+            </div>
+            <div className="rounded-xl border border-stone-200 p-3 text-sm">
+              <span className="block text-xs text-stone-500">Next due date</span>
+              <strong className="mt-1 block">{summary.next_due_on || 'All settled'}</strong>
+            </div>
+          </div>
+
+          {!!monthly.length && (
+            <div className="flex flex-wrap gap-2">
+              {monthly.map((m) => (
+                <span
+                  key={m.month}
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium ${feeStatusBadgeClass(m.status)}`}
+                >
+                  {m.label}: {normalizeFeeStatusLabel(m.status)} · {feeAmount(m.balance, m.currency)}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {gateway?.enabled && Number(summary.balance) > 0 && payableAssessments.length > 0 && (
+              <Button size="sm" variant="lime" onClick={() => setPayOpen(true)}>
+                Pay online
+              </Button>
+            )}
+            {recentPayment && (
+              <DownloadPdfButton
+                paymentId={recentPayment.id}
+                receiptNo={recentPayment.receipt_no}
+              />
+            )}
+          </div>
+        </div>
+      )}
+      {payOpen && gateway?.enabled && payableAssessments.length > 0 && (
+        <OnlinePaymentDialog
+          open
+          studentId={child.id}
+          academicSessionId={payableAssessments[0].academic_session_id}
+          fees={payableAssessments}
+          gateway={gateway}
+          onClose={() => setPayOpen(false)}
+          onSettled={() => {
+            void qc.invalidateQueries({ queryKey: [a.school] });
+          }}
+        />
+      )}
+    </Panel>
   );
 }

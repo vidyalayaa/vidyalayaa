@@ -19,6 +19,8 @@ export interface FeeStructure {
   id: string;
   mode: 'SAME' | 'SECTION';
   version: number;
+  auto_generate?: boolean;
+  description?: string;
   items: (FeeStructureInput['items'][number] & { id: string })[];
   class_ids: string[];
   created_at: string;
@@ -41,15 +43,20 @@ export default function FeeStructureForm({
   const a = useAuth(),
     qc = useQueryClient(),
     [mode, setMode] = useState<'SAME' | 'SECTION'>(latest?.mode || 'SAME'),
+    [autoGenerate, setAutoGenerate] = useState<boolean>(latest?.auto_generate ?? false),
+    [description, setDescription] = useState<string>(latest?.description || ''),
     [items, setItems] = useState<FeeStructureInput['items']>(
-      latest?.items.map(({ class_id, category, label, amount, frequency, first_due_on }) => ({
-        class_id,
-        category,
-        label,
-        amount: Number(amount),
-        frequency,
-        first_due_on: first_due_on.slice(0, 10),
-      })) || [],
+      latest?.items.map(
+        ({ class_id, category, label, amount, frequency, first_due_on, custom_schedule }) => ({
+          class_id,
+          category,
+          label,
+          amount: Number(amount),
+          frequency,
+          first_due_on: first_due_on.slice(0, 10),
+          custom_schedule: custom_schedule ?? null,
+        }),
+      ) || [],
     ),
     [error, setError] = useState(''),
     retry = useRef({ body: '', key: crypto.randomUUID() });
@@ -61,7 +68,12 @@ export default function FeeStructureForm({
           grade,
           mode,
           expected_version: latest?.version || 0,
-          items,
+          auto_generate: autoGenerate,
+          description: description.trim(),
+          items: items.map((i) => ({
+            ...i,
+            custom_schedule: i.frequency === 'CUSTOM' ? i.custom_schedule || [] : null,
+          })),
         }),
       );
       if (retry.current.body !== body) retry.current = { body, key: crypto.randomUUID() };
@@ -80,7 +92,20 @@ export default function FeeStructureForm({
   });
   const groups = mode === 'SAME' ? [{ id: null, section: 'All existing sections' }] : classes;
   const update = (index: number, key: string, value: unknown) =>
-    setItems(items.map((item, n) => (n === index ? { ...item, [key]: value } : item)));
+    setItems(
+      items.map((item, n) => {
+        if (n !== index) return item;
+        const next = { ...item, [key]: value };
+        if (key === 'frequency') {
+          if (value === 'CUSTOM' && !next.custom_schedule?.length) {
+            next.custom_schedule = [{ due_on: next.first_due_on, amount: next.amount || 0 }];
+          } else if (value !== 'CUSTOM') {
+            next.custom_schedule = null;
+          }
+        }
+        return next;
+      }),
+    );
   return (
     <Dialog
       open
@@ -188,6 +213,68 @@ export default function FeeStructureForm({
                         />
                       </label>
                     </div>
+                    {item.frequency === 'CUSTOM' && (
+                      <div className="space-y-2 rounded-lg bg-stone-50 p-3">
+                        <p className="text-xs font-medium text-stone-700">
+                          Custom due dates & amounts
+                        </p>
+                        {(item.custom_schedule || []).map((entry, eIdx) => (
+                          <div key={eIdx} className="grid grid-cols-3 gap-2 items-center">
+                            <input
+                              className="input"
+                              type="date"
+                              required
+                              value={entry.due_on}
+                              onChange={(e) => {
+                                const list = [...(item.custom_schedule || [])];
+                                list[eIdx] = { ...entry, due_on: e.target.value };
+                                update(index, 'custom_schedule', list);
+                              }}
+                            />
+                            <input
+                              className="input"
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              required
+                              value={entry.amount || ''}
+                              onChange={(e) => {
+                                const list = [...(item.custom_schedule || [])];
+                                list[eIdx] = { ...entry, amount: Number(e.target.value) };
+                                update(index, 'custom_schedule', list);
+                              }}
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() =>
+                                update(
+                                  index,
+                                  'custom_schedule',
+                                  (item.custom_schedule || []).filter((_, n) => n !== eIdx),
+                                )
+                              }
+                            >
+                              Remove
+                            </Button>
+                          </div>
+                        ))}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            update(index, 'custom_schedule', [
+                              ...(item.custom_schedule || []),
+                              { due_on: item.first_due_on, amount: item.amount || 0 },
+                            ])
+                          }
+                        >
+                          Add custom installment date
+                        </Button>
+                      </div>
+                    )}
                     <Button
                       type="button"
                       size="sm"
@@ -221,6 +308,25 @@ export default function FeeStructureForm({
               </Button>
             </section>
           ))}
+          <div className="space-y-3 rounded-xl border border-stone-200 p-3">
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <input
+                type="checkbox"
+                checked={autoGenerate}
+                onChange={(e) => setAutoGenerate(e.target.checked)}
+              />
+              Automatically generate dues for enrolled students now and on future admissions
+            </label>
+            <label className="block text-xs text-stone-600">
+              Structure note / description (optional)
+              <input
+                className="input mt-1"
+                value={description}
+                maxLength={500}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </label>
+          </div>
           <p className="text-xs text-stone-500">
             Transport is billed separately only for students with a transport assignment. Recurring
             fees continue through the academic year, using the same day each month or the last day
