@@ -1,8 +1,12 @@
 import { expect, type Page } from '@playwright/test';
+import { X509Certificate } from 'node:crypto';
+import { rootCertificates } from 'node:tls';
 import { test } from './fixtures/school-admin-app';
 import { sampleRule } from '../../apps/web/src/features/resources/metadata';
 import { generateReports } from '../../apps/worker/src/reports';
 import { generateSchoolExport } from '../../apps/worker/src/school-exports';
+
+const singleSchoolTest = test.extend({ implicitSchool: true });
 
 async function fill(page: Page, values: Record<string, unknown>) {
   const dialog = page.getByRole('dialog').last();
@@ -481,8 +485,13 @@ test('School Admin issues, replaces and deactivates student NFC cards', async ({
   platformApp,
 }) => {
   await page.goto(authAppURL + '/admin/r/nfc_cards');
-  await page.getByRole('button', { name: 'Issue Card', exact: true }).click();
-  await page.getByLabel('Student', { exact: true }).selectOption(platformApp.records.student);
+  await expect(page.getByRole('heading', { name: 'Issued cards' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Issue card to student' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Enter UID manually' }).click();
+  await page
+    .getByRole('dialog')
+    .getByLabel('Student', { exact: true })
+    .selectOption(platformApp.records.student);
   await page.getByLabel('NFC Card UID (Hex)').fill('ABCDEF12');
   await save(page, 'Issue Card');
   const list = await platformApp.request(
@@ -499,6 +508,262 @@ test('School Admin issues, replaces and deactivates student NFC cards', async ({
   await save(page, 'Deactivate Card');
   await expect(row).toContainText(/LOST/i);
 });
+
+singleSchoolTest('School Admin issues a class roster by USB tap and printed card serial', async ({
+  page,
+  authAppURL,
+  platformApp,
+}) => {
+  const f = platformApp.records;
+  await platformApp.db.query(
+    `INSERT INTO nfc_cards (school_id, student_id, card_uid, issued_by)
+     SELECT $1,$2,'090A0B0C',$3 WHERE NOT EXISTS (
+       SELECT 1 FROM nfc_cards WHERE school_id=$1 AND student_id=$2 AND status='ACTIVE'
+     )`,
+    [f.schoolA, f.student, f.admin],
+  );
+  const students = [crypto.randomUUID(), crypto.randomUUID()];
+  for (const [index, student] of students.entries()) {
+    await platformApp.db.query(
+      'INSERT INTO students(id,school_id,student_code,first_name) VALUES($1,$2,$3,$4)',
+      [student, f.schoolA, `DESK-${index}`, `Card learner ${index}`],
+    );
+    await platformApp.db.query(
+      "INSERT INTO enrollments(school_id,student_id,class_id,academic_session_id,starts_on) VALUES($1,$2,$3,$4,'2026-01-01')",
+      [f.schoolA, student, f.classId, f.session],
+    );
+  }
+  await page.addInitScript(() => {
+    const encoder = new TextEncoder();
+    let output: ReadableStreamDefaultController<Uint8Array>;
+    let scan = '';
+    addEventListener('test-card-tap', (event) => {
+      if (!scan) return;
+      output.enqueue(encoder.encode(`VIDYALAYAA UID ${scan} ${(event as CustomEvent).detail}\n`));
+      scan = '';
+    });
+    Object.defineProperty(navigator, 'serial', {
+      value: {
+        async requestPort() {
+          return {
+            async open() {},
+            async close() {},
+            readable: new ReadableStream({
+              start(controller) {
+                output = controller;
+              },
+            }),
+            writable: new WritableStream<Uint8Array>({
+              write(bytes) {
+                const [command, id] = new TextDecoder().decode(bytes).trim().split(' ');
+                if (command === 'PROBE') output.enqueue(encoder.encode(`VIDYALAYAA READY ${id}\n`));
+                if (command === 'SCAN') {
+                  scan = id;
+                  output.enqueue(encoder.encode(`VIDYALAYAA ARMED ${id}\n`));
+                }
+              },
+            }),
+          };
+        },
+      },
+    });
+  });
+  await page.goto(authAppURL + '/admin/attendance/issue-cards');
+  await expect(page).toHaveURL(/\/admin\/r\/nfc_cards$/);
+  expect(await page.evaluate(() => sessionStorage.getItem('vidyalayaa.school'))).toBeFalsy();
+  await expect(page.getByRole('heading', { name: 'Issue card to student' })).toBeVisible();
+  const studentField = await page.getByRole('textbox', { name: 'Find student' }).boundingBox();
+  const serialField = await page.getByLabel('Printed card serial number').boundingBox();
+  const width = page.viewportSize()!.width;
+  expect(studentField).not.toBeNull();
+  expect(serialField).not.toBeNull();
+  if (studentField && serialField) {
+    expect(serialField.x + serialField.width).toBeLessThanOrEqual(width);
+    if (width < 1024) {
+      expect(serialField.x).toBeCloseTo(studentField.x);
+      expect(serialField.y).toBeGreaterThan(studentField.y + studentField.height);
+    } else {
+      expect(serialField.x).toBeGreaterThan(studentField.x + studentField.width);
+    }
+  }
+  await page.getByRole('radio', { name: 'A class or section' }).check();
+  await page.getByLabel('Class or section', { exact: true }).selectOption(f.classId);
+  const next = page.getByLabel('Next student');
+  await expect(next).toHaveValue(students[0]);
+  await expect(page.getByText('2 of 3 students awaiting a card')).toBeVisible();
+  await page.getByRole('button', { name: 'Connect USB reader', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disconnect USB reader' })).toBeVisible();
+  const scan = async (serial: string, uid: string) => {
+    await page.getByLabel('Printed card serial number').fill(serial);
+    await page.getByRole('button', { name: 'Arm reader' }).click();
+    await expect(page.getByText('Tap the card on the USB reader now.')).toBeVisible();
+    await page.evaluate((detail) => dispatchEvent(new CustomEvent('test-card-tap', { detail })), uid);
+  };
+  await scan('desk-001', '04A2B3C4D5E680');
+  await expect(page.getByText('Card DESK-001 issued successfully.')).toBeVisible();
+  await expect(next).toHaveValue(students[1]);
+  await scan('DESK-001', 'E1E2E3E4');
+  await expect(page.getByRole('alert').filter({ hasText: 'already registered' })).toBeVisible();
+  await page.getByRole('button', { name: 'Clear scan' }).click();
+  await expect(next).toHaveValue(students[1]);
+  await scan('DESK-002', 'E1E2E3E4');
+  await expect(page.getByText('0 of 3 students awaiting a card')).toBeVisible();
+  await expect(page.getByRole('row').filter({ hasText: 'DESK-002' })).toBeVisible();
+  const saved = await platformApp.db.query(
+    "SELECT student_id,card_serial,card_uid FROM nfc_cards WHERE school_id=$1 AND card_serial LIKE 'DESK-%' ORDER BY card_serial",
+    [f.schoolA],
+  );
+  expect(saved.rows).toEqual([
+    { student_id: students[0], card_serial: 'DESK-001', card_uid: '04A2B3C4D5E680' },
+    { student_id: students[1], card_serial: 'DESK-002', card_uid: 'E1E2E3E4' },
+  ]);
+});
+
+singleSchoolTest(
+  'School Admin saves and updates ESP32 Wi-Fi over USB without an NFC module',
+  async ({ page, authAppURL, platformApp }) => {
+    const writes: Record<string, string>[] = [];
+    const apiOrigin = 'https://usb-reader-api.test';
+    const [firstRoot, nextRoot] = rootCertificates
+      .map((pem) => new X509Certificate(pem))
+      .filter(
+        (cert) =>
+          cert.ca &&
+          cert.checkIssued(cert) &&
+          cert.verify(cert.publicKey) &&
+          Date.parse(cert.validFrom) <= Date.now() &&
+          Date.now() < Date.parse(cert.validTo),
+      )
+      .map((cert) => cert.toString());
+    const saveRoot = (root_ca: string, api_origin = apiOrigin) =>
+      platformApp.request('/platform/device-provisioning', 'PUT', {
+        api_origin,
+        root_ca,
+      });
+    await platformApp.db.query('DELETE FROM app.device_provisioning_settings');
+    expect((await saveRoot('invalid certificate')).status).toBe(422);
+    const { admin, schoolA } = platformApp.records;
+    expect(
+      (
+        await platformApp.request(
+          '/platform/device-provisioning',
+          'PUT',
+          { api_origin: apiOrigin, root_ca: firstRoot },
+          admin,
+          schoolA,
+        )
+      ).status,
+    ).toBe(403);
+    let allowCredential = false;
+    await page.exposeFunction('recordUsbProvision', (body: Record<string, string>) => {
+      writes.push(body);
+    });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'serial', {
+        value: {
+          async requestPort() {
+            let output: ReadableStreamDefaultController<Uint8Array>;
+            let statusRequests = 0;
+            let controlSignalsReady = false;
+            const encoder = new TextEncoder();
+            return {
+              async open() {},
+              async close() {},
+              async setSignals(signals: { dataTerminalReady: boolean; requestToSend: boolean }) {
+                controlSignalsReady = signals.dataTerminalReady && signals.requestToSend;
+              },
+              readable: new ReadableStream({
+                start(controller) {
+                  output = controller;
+                },
+              }),
+              writable: new WritableStream<Uint8Array>({
+                async write(bytes) {
+                  const line = new TextDecoder().decode(bytes).trim();
+                  if (line === 'STATUS' && controlSignalsReady && ++statusRequests === 2) {
+                    output.enqueue(encoder.encode('E esp_core_dump_flash: No core dump partitio'));
+                    output.enqueue(
+                      encoder.encode(
+                        'VIDYALAYAA STATUS firmware=1.1.0-devkit mode=enrollment provisioned=1 nfc=MISSING rtc=UNKNOWN storage=OK wifi=0 api=0 pending=0\n',
+                      ),
+                    );
+                  }
+                  if (line.startsWith('PROVISION ')) {
+                    await (
+                      window as unknown as { recordUsbProvision(body: unknown): Promise<void> }
+                    ).recordUsbProvision(JSON.parse(line.slice(10)));
+                    output.enqueue(encoder.encode('VIDYALAYAA PROVISION OK RESTART_REQUIRED\n'));
+                  }
+                },
+              }),
+            };
+          },
+        },
+      });
+    });
+    await page.route('https://usb-reader-api.test/api/v1/device/config', (route) =>
+      route.fulfill({
+        status: allowCredential ? 200 : 401,
+        json: allowCredential ? { config_version: 1 } : { error: { code: 'INVALID_CREDENTIAL' } },
+      }),
+    );
+    await page.goto(authAppURL + '/admin/devices');
+    const card = page.locator('.device-card').filter({ hasText: 'DEV_A' });
+    await card.getByRole('button', { name: 'Set up over USB' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Connect ESP32', exact: true }).click();
+    await expect(dialog.getByText('ESP32 connected', { exact: true })).toBeVisible();
+    await dialog.getByLabel('Wi-Fi name (SSID)', { exact: true }).fill('School network');
+    await dialog.getByLabel('Wi-Fi password', { exact: true }).fill('fixture-password-1');
+    await dialog
+      .getByLabel('Device Secret', { exact: true })
+      .fill('fixture-device-secret-'.padEnd(40, 'x'));
+    await expect(dialog.getByLabel('HTTPS API address')).toHaveCount(0);
+    await expect(dialog.getByLabel('Trusted root certificate (PEM)')).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Save to ESP32' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('Ask your Super Admin');
+    expect(writes).toHaveLength(0);
+    expect(await saveRoot(firstRoot)).toMatchObject({ status: 204 });
+    await dialog.getByRole('button', { name: 'Save to ESP32' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('HTTP 401');
+    expect(writes).toHaveLength(0);
+    allowCredential = true;
+    await dialog.getByRole('button', { name: 'Save to ESP32' }).click();
+    await expect(dialog.getByText(/Settings saved to the ESP32/)).toBeVisible();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({
+      code: await dialog.getByLabel('Device code').inputValue(),
+      ssid: 'School network',
+      password: 'fixture-password-1',
+      origin: apiOrigin,
+      root_ca: firstRoot,
+    });
+    await expect(dialog.getByLabel('Device Secret', { exact: true })).toHaveValue('');
+    await expect(dialog.getByLabel('Wi-Fi password', { exact: true })).toHaveValue('');
+    const hostedOrigin = 'https://vidyalayaa.onrender.com';
+    expect(await saveRoot(nextRoot, hostedOrigin)).toMatchObject({ status: 204 });
+    await page.route(authAppURL + '/__dev/reader-config', async (route) => {
+      expect(route.request().method()).toBe('GET');
+      expect(route.request().headers().authorization).toBe(
+        'Bearer ' + 'fixture-device-secret-'.padEnd(40, 'x'),
+      );
+      await route.fulfill({ status: 200, json: { config_version: 1 } });
+    });
+    await dialog.getByRole('button', { name: 'Connect ESP32', exact: true }).click();
+    await dialog.getByLabel('Wi-Fi name (SSID)', { exact: true }).fill('New school network');
+    await dialog.getByLabel('Wi-Fi password', { exact: true }).fill('fixture-password-2');
+    await dialog
+      .getByLabel('Device Secret', { exact: true })
+      .fill('fixture-device-secret-'.padEnd(40, 'x'));
+    await dialog.getByRole('button', { name: 'Save to ESP32' }).click();
+    await expect(dialog.getByText(/Settings saved to the ESP32/)).toBeVisible();
+    expect(writes).toHaveLength(2);
+    expect(writes[1].ssid).toBe('New school network');
+    expect(writes[1].password).toBe('fixture-password-2');
+    expect(writes[1].root_ca).toBe(nextRoot);
+    expect(writes[1].origin).toBe(hostedOrigin);
+  },
+);
 
 test('School Admin sends a support request and approves then revokes support access', async ({
   page,

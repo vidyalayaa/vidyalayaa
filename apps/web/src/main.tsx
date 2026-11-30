@@ -1,4 +1,5 @@
 import { captureRenderFailure } from './lib/monitoring';
+import './lib/offline-worker';
 import React, { Suspense, lazy } from 'react';
 import ReactDOM from 'react-dom/client';
 import {
@@ -381,6 +382,10 @@ function schoolRoutes() {
         }
       />
       <Route path="r/:resource" element={<ResourcePage />} />
+      <Route
+        path="attendance/issue-cards"
+        element={<Navigate to="../r/nfc_cards" replace />}
+      />
       <Route
         path="attendance/history"
         element={

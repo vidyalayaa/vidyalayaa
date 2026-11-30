@@ -35,6 +35,7 @@ import {
   roles,
   bulkMarksSchema,
   resultPolicySchema,
+  operationsQuestionSchema,
   singleMarkSchema,
   firstAdminSchema,
   deviceTuningSchema,
@@ -78,6 +79,8 @@ function json(schema: z.core.$ZodType): Record<string, unknown> {
   const d = (schema as z.core.$ZodTypes)._zod.def;
   const checks = (d.checks ?? []).map((check) => (check as z.core.$ZodChecks)._zod.def);
   switch (d.type) {
+    case 'union':
+      return { oneOf: d.options.map(json) };
     case 'pipe':
       return json(d.in._zod.def.type === 'transform' ? d.out : d.in);
     case 'optional':
@@ -225,6 +228,7 @@ const schemas = {
   Invitation: inviteSchema,
   BulkMarks: bulkMarksSchema,
   ResultPolicy: resultPolicySchema,
+  OperationsQuestion: operationsQuestionSchema,
   AcademicResultSelection: z
     .object({ student_id: z.guid().optional(), exam_id: z.guid().optional() })
     .strict(),
@@ -762,6 +766,12 @@ for (const child of ['entries', 'assignments'])
     },
   );
 operation('/attendance', 'get', 'Paginated daily attendance');
+operation(
+  '/cards/issue',
+  'post',
+  'Assign a chip UID and optional printed serial to a student',
+  'IssueNfcCard',
+);
 for (const [base, family] of [
   ['/attendance/calendar', false],
   ['/parent/children/{childId}/attendance/calendar', true],
@@ -1323,6 +1333,7 @@ operation(
 operation('/push-tokens', 'delete', 'Unregister only own endpoint by SHA-256 token_hash.');
 operation('/reports', 'get', 'Own reports');
 operation('/reports', 'post', 'Queue a private report', 'ReportRequest');
+operation('/reports/academic-sessions', 'get', 'List academic sessions available for reports');
 operation('/reports/{id}/download', 'get', 'Obtain a short-lived authorized download');
 for (const [p, m, n] of [
   ['/device/events/batch', 'post', 'DeviceBatch'],
@@ -1527,6 +1538,12 @@ operation(
   },
 );
 operation('/results/policy', 'get', 'School Admin and Principal grading policy');
+operation(
+  '/operations-assistant',
+  'post',
+  'Answer a supported school operations question or generate a permission-scoped daily brief',
+  'OperationsQuestion',
+);
 const academicParameters = (names: string[]) => [
   resultSchoolHeader,
   ...names.map((name) => resultIdParameter(name, 'query', false)),
