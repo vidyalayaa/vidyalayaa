@@ -7,6 +7,9 @@ import { transaction } from '../../lib/db.js';
 // Labels are deliberately coarse: user agent strings are untrusted hints, not identity.
 export function describeDevice(agent: string | null) {
   const ua = (agent || '').slice(0, 512);
+  if (/^Vidyalayaa-Android\//i.test(ua)) {
+    return { browser: 'Vidyalayaa App', device: 'Android device' };
+  }
   const browser = /Edg(e|A|iOS)?\//i.test(ua)
     ? 'Microsoft Edge'
     : /OPR\//i.test(ua)

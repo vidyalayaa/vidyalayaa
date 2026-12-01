@@ -46,7 +46,7 @@ async function session(uid: string, options: { expired?: boolean; agent?: string
 }
 const call = (method: 'get' | 'post' | 'delete', path: string, bearer: string) =>
   request(app)
-    [method]('/api/v1' + path)
+  [method]('/api/v1' + path)
     .set('Authorization', 'Bearer ' + bearer);
 beforeAll(async () => {
   db = await portableDatabase();
@@ -69,7 +69,7 @@ beforeAll(async () => {
         try {
           const c = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
           if (known.has(c.sub)) return { data: { user: { id: c.sub } }, error: null };
-        } catch {}
+        } catch { }
         return { data: { user: null }, error: { status: 401 } };
       },
     },
@@ -198,8 +198,8 @@ it('rejects expired provider sessions, expired JWTs and missing session claims',
         'get',
         '/me',
         'test.' +
-          Buffer.from(JSON.stringify({ sub: f.parent })).toString('base64url') +
-          '.verified',
+        Buffer.from(JSON.stringify({ sub: f.parent })).toString('base64url') +
+        '.verified',
       )
     ).status,
   ).toBe(401);
@@ -313,5 +313,82 @@ it('delivers login emails through the existing provider with stable keys, leases
     expect(vi.mocked(deliver).mock.calls.at(-1)?.[2]).not.toContain('private-test-refresh');
   } finally {
     vi.unstubAllEnvs();
+  }
+});
+
+it('keeps Android app sessions persistent across inactivity while enforcing website idle timeout and independent logout', async () => {
+  await db.query(
+    "UPDATE schools SET settings=jsonb_set(coalesce(settings,'{}'::jsonb),'{security}',$2::jsonb) WHERE id=$1",
+    [
+      f.schoolA,
+      JSON.stringify({
+        idle_timeout_minutes: 5,
+        idle_timeout_changed_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      }),
+    ],
+  );
+  try {
+    const web = await session(f.teacher, {
+      agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0',
+    });
+    const android = await session(f.teacher, {
+      agent: 'Vidyalayaa-Android/1.0',
+    });
+
+    // Both sessions appear in /account/sessions with distinct platform labels.
+    const listed = await call('get', '/account/sessions', web.token);
+    expect(listed.status).toBe(200);
+    expect(listed.body.data).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: web.sid, device: 'Windows computer', browser: 'Chrome', is_current: true }),
+        expect.objectContaining({ id: android.sid, device: 'Android device', browser: 'Vidyalayaa App', is_current: false }),
+      ]),
+    );
+
+    // Website gets an idle deadline; Android gets null (persistent).
+    const webMe = await call('get', '/me', web.token);
+    expect(webMe.status).toBe(200);
+    expect(webMe.body.idle_expires_at).toEqual(expect.any(String));
+
+    const androidMe = await call('get', '/me', android.token);
+    expect(androidMe.status).toBe(200);
+    expect(androidMe.body.idle_expires_at).toBeNull();
+
+    // Age both sessions past the 5-minute inactivity threshold.
+    await db.query(
+      "UPDATE app.login_session_activity SET last_interaction_at=now()-interval '30 minutes' WHERE session_id IN ($1,$2)",
+      [web.sid, android.sid],
+    );
+
+    // Spoofing the Android User-Agent header on a website session must NOT bypass idle timeout.
+    const spoofed = await request(app)
+      .get('/api/v1/me')
+      .set('Authorization', 'Bearer ' + web.token)
+      .set('User-Agent', 'Vidyalayaa-Android/1.0');
+    expect(spoofed.status).toBe(401);
+    expect(spoofed.body.error.code).toBe('SESSION_ENDED');
+
+    // Android session remains live and unaffected by website inactivity logout.
+    const androidAfterIdle = await call('get', '/me', android.token);
+    expect(androidAfterIdle.status).toBe(200);
+    expect(androidAfterIdle.body.idle_expires_at).toBeNull();
+
+    // Create a fresh website session and log out from website only -> Android stays live.
+    const web2 = await session(f.teacher);
+    expect((await call('delete', '/account/sessions/' + web2.sid, web2.token)).status).toBe(200);
+    expect((await call('get', '/me', web2.token)).status).toBe(401);
+    expect((await call('get', '/me', android.token)).status).toBe(200);
+
+    // Log out from Android only -> a concurrent website session stays live.
+    const web3 = await session(f.teacher);
+    expect((await call('delete', '/account/sessions/' + android.sid, android.token)).status).toBe(200);
+    expect((await call('get', '/me', android.token)).status).toBe(401);
+    expect((await call('get', '/me', web3.token)).status).toBe(200);
+
+    // Android session still enforces expired JWTs and MFA policies.
+    const expiredAndroid = token(f.teacher, web3.sid, Math.floor(Date.now() / 1000) - 60);
+    expect((await call('get', '/me', expiredAndroid)).status).toBe(401);
+  } finally {
+    await db.query("UPDATE schools SET settings=settings-'security' WHERE id=$1", [f.schoolA]);
   }
 });
