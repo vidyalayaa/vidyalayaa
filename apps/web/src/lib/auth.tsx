@@ -327,6 +327,20 @@ export class HttpError extends Error {
     super(message);
   }
 }
+function parseJwtSessionId(token: string): string | null {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return null;
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const claims = JSON.parse(atob(base64));
+    return typeof claims.session_id === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(claims.session_id)
+      ? claims.session_id
+      : null;
+  } catch {
+    return null;
+  }
+}
 let selectedSchool = sessionStorage.getItem('vidyalayaa.school') || '';
 let reauthenticationSchool: { owner: string; school: string } | undefined;
 let intentionalSignOut = false;
@@ -630,6 +644,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await (await import('./push')).disablePush();
       } catch {
         /* logout continues */
+      }
+      // Revoke only this browser session on the server so Android app sessions stay independent.
+      try {
+        const {
+          data: { session: active },
+        } = await supabase.auth.getSession();
+        const sid = active?.access_token ? parseJwtSessionId(active.access_token) : null;
+        if (sid) {
+          await api(`/account/sessions/${sid}`, { method: 'DELETE' }, false);
+        }
+      } catch {
+        /* local signOut still proceeds */
       }
       intentionalSignOut = true;
       try {
