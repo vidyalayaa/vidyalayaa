@@ -14,7 +14,7 @@ type Turnstile = {
       size: 'flexible';
       callback: (token: string) => void;
       'expired-callback': () => void;
-      'error-callback': () => void;
+      'error-callback': (errorCode?: string | number) => void;
     },
   ) => string;
   remove: (id: string) => void;
@@ -56,6 +56,7 @@ export default function AuthChallenge({
   const host = useRef<HTMLDivElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [errorCode, setErrorCode] = useState<string>();
   const { mode } = useTheme();
   useEffect(() => {
     if (!sitekey) return;
@@ -64,9 +65,11 @@ export default function AuthChallenge({
     let widget: { api: Turnstile; id: string } | undefined;
     onToken(undefined);
     setFailed(false);
-    const fail = () => {
+    setErrorCode(undefined);
+    const fail = (code?: unknown) => {
       if (disposed) return;
       onToken(undefined);
+      setErrorCode(typeof code === 'string' || typeof code === 'number' ? String(code) : undefined);
       setFailed(true);
     };
     void loadTurnstile()
@@ -81,17 +84,18 @@ export default function AuthChallenge({
             if (disposed) return;
             onToken(token);
             setFailed(false);
+            setErrorCode(undefined);
           },
           'expired-callback': () => {
             if (disposed) return;
             onToken(undefined);
             setAttempt((value) => value + 1);
           },
-          'error-callback': fail,
+          'error-callback': (code) => fail(code),
         });
         widget = { api, id };
       })
-      .catch(fail);
+      .catch(() => fail());
     return () => {
       disposed = true;
       if (widget) widget.api.remove(widget.id);
@@ -103,7 +107,7 @@ export default function AuthChallenge({
       <div ref={host} />
       {failed && (
         <p className="field-error mt-2" role="alert">
-          Security check unavailable.{' '}
+          Security check unavailable{errorCode ? ` (code ${errorCode})` : ''}.{' '}
           <button
             type="button"
             className="underline"

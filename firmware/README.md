@@ -1,6 +1,6 @@
 # Vidyalayaa ESP32 DevKit firmware
 
-Version `1.1.0-devkit` targets the original **ESP32 DevKit / ESP32-WROOM-32 with 4 MB flash**. One image supports gate attendance and USB enrollment. An unconfigured board starts in USB mode. A configured board starts in gate mode unless you connect **GPIO32 to GND before resetting it**. In USB mode the device pauses attendance capture and Wi-Fi uploads. To resume gate operation, remove the jumper and reset.
+Version `1.2.0` targets the original **ESP32 DevKit / ESP32-WROOM-32 with 4 MB flash**. One image supports gate attendance and USB enrollment. An unconfigured board starts in USB mode. A configured board starts in gate mode unless you connect **GPIO32 to GND before resetting it**. In USB mode the device pauses attendance capture and Wi-Fi uploads. To resume gate operation, remove the jumper and reset.
 
 ## Upload and check a bare ESP32
 
@@ -19,7 +19,7 @@ If the tool stays on **Connecting**, hold **BOOT**, tap **EN/RESET**, and releas
 py firmware/provision.py --port COM9 --status
 ```
 
-From the release bundle, use `py provision.py --port COM9 --status`. A fresh bare board should report `firmware=1.1.0-devkit`, `mode=enrollment`, `nfc=MISSING`, and `rtc=UNKNOWN`. No NFC module, clock, secret or school claim is required for that boot check.
+From the release bundle, use `py provision.py --port COM9 --status`. A fresh bare board should report `firmware=1.2.0`, `mode=enrollment`, `nfc=MISSING`, and `rtc=UNKNOWN`. No NFC module, clock, secret or school claim is required for that boot check.
 
 ## Connect the peripherals
 
@@ -27,6 +27,7 @@ From the release bundle, use `py provision.py --port COM9 --status`. A fresh bar
 | --- | --- |
 | PN532 in I²C mode | SDA GPIO21, SCL GPIO22, IRQ GPIO4, reset GPIO5, and common GND |
 | DS3231 with backup cell | SDA GPIO21, SCL GPIO22, and common GND |
+| 0.96" SSD1306 OLED (128×64, `0x3C`) | SDA GPIO21, SCL GPIO22, VCC 3.3V, and common GND |
 | Optional indicators | Green LED GPIO26, red LED GPIO27, buzzer GPIO25 |
 | USB enrollment mode | GPIO32 to GND before reset |
 
@@ -57,4 +58,4 @@ The separate `enrollment` PlatformIO target remains available for a USB-only rea
 - The queue reserves a persistent sequence and stores a CRC-checked file before the green feedback. Upload retries use the original event UUID. Only the acknowledged prefix is purged.
 - The DS3231 uses UTC. NTP refreshes its last trusted sync. Missing or suspect time is sent with its trust source so the server can reconstruct or quarantine it.
 - The local build and bare-board check are separate from school acceptance. Test PN532 card reads, DS3231 backup time, Wi-Fi loss and recovery, power cuts with queued taps, and the real attendance API before using it at a live school gate.
-- The `firmware-production/` ESP-IDF profile is separate and covers secure-boot, encrypted storage and signed OTA work. The DevKit image uses USB updates.
+- The DevKit firmware supports OTA updates via `/api/v1/device/heartbeat`, `/api/v1/device/ota/image/:version`, and `/api/v1/device/ota/status` using `app0`/`app1` OTA partitions with SHA-256 verification and automatic bootloader rollback on boot/self-check failure. The `firmware-production/` ESP-IDF profile separately enforces Secure Boot V2 and flash encryption.

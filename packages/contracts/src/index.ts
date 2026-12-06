@@ -199,6 +199,16 @@ export interface EventResult {
   device_action: 'DELETE' | 'RETAIN_AND_RETRY';
   processed_at?: string;
 }
+export interface DeviceRosterEntry {
+  card_uid: string;
+  student_code: string;
+  student_name: string;
+}
+export interface DeviceRosterResponse {
+  roster_version: string;
+  count: number;
+  cards: DeviceRosterEntry[];
+}
 export interface Membership {
   school_id: string;
   school_name: string;
