@@ -269,6 +269,42 @@ export function deviceRouter(pool: pg.Pool, storage: SupabaseClient, releasePubl
       });
     }),
   );
+  r.get(
+    '/roster',
+    throttle(pool, 6),
+    asyncRoute(async (req, res) => {
+      const d = res.locals.device;
+      const cards = await transaction(
+        pool,
+        { schoolId: d.schoolId, actorType: 'DEVICE' },
+        async (tx) =>
+          (
+            await tx.query(
+              `SELECT c.card_uid, s.student_code,
+                      trim(concat_ws(' ', s.first_name, s.last_name)) AS student_name
+               FROM nfc_cards c
+               JOIN students s ON s.school_id = c.school_id AND s.id = c.student_id
+               WHERE c.school_id = $1 AND c.status = 'ACTIVE' AND s.status = 'ACTIVE'
+               ORDER BY c.card_uid`,
+              [d.schoolId],
+            )
+          ).rows,
+        true,
+      );
+      const rosterVersion = createHash('sha256').update(JSON.stringify(cards)).digest('hex').slice(0, 16);
+      const etag = `"${rosterVersion}"`;
+      res.setHeader('ETag', etag);
+      if (req.header('If-None-Match') === etag) {
+        res.status(304).end();
+        return;
+      }
+      res.json({
+        roster_version: rosterVersion,
+        count: cards.length,
+        cards,
+      });
+    }),
+  );
   r.post(
     '/sync-ack',
     throttle(pool, 30),

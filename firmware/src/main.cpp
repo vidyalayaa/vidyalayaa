@@ -9,11 +9,16 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "durable_queue.h"
+#include "oled_display.h"
+#include "ota_manager.h"
 #include "reader_provisioning.h"
+#include "student_roster.h"
 #include "usb_enrollment.h"
 
+extern "C" bool verifyRollbackLater() { return true; }
+
 namespace {
-constexpr char version[] = "1.1.0-devkit";
+constexpr char version[] = "1.2.2";
 constexpr int greenLed = 26, redLed = 27, buzzer = 25, usbModePin = 32;
 constexpr uint32_t plausibleTime = 1704067200, trustedRtcAge = 7 * 86400;
 constexpr size_t batchLimit = 25;
@@ -21,6 +26,9 @@ Adafruit_PN532 nfc(4, 5, &Wire);
 RTC_DS3231 rtc;
 Preferences clockState;
 DurableQueue queue;
+OledDisplay oled;
+OtaManager otaManager;
+StudentRoster roster;
 ReaderProvisioning provision;
 UsbEnrollment enrollment;
 UsbLines<6144> usb;
@@ -62,6 +70,17 @@ String iso(uint32_t seconds) {
   gmtime_r(&value, &utc);
   char out[32];
   strftime(out, sizeof(out), "%Y-%m-%dT%H:%M:%S.000Z", &utc);
+  return out;
+}
+
+String clockHms(uint32_t seconds) {
+  if (!seconds) return "--:--:--";
+  // Display local IST (UTC+05:30) on OLED while keeping RTC and API payloads in UTC.
+  const time_t value = seconds + 19800u;
+  struct tm localTm;
+  gmtime_r(&value, &localTm);
+  char out[12];
+  strftime(out, sizeof(out), "%H:%M:%S", &localTm);
   return out;
 }
 
@@ -111,7 +130,7 @@ void storageFailure() {
 }
 
 int request(const char* method, const char* path, const String& body, String& response,
-            uint32_t& retryAfter, bool conditional = false) {
+            uint32_t& retryAfter, const String& ifNoneMatch = "") {
   retryAfter = 0;
   WiFiClientSecure tls;
   tls.setCACert(provision.rootCa.c_str());
@@ -123,12 +142,12 @@ int request(const char* method, const char* path, const String& body, String& re
   http.collectHeaders(headers, 1);
   http.addHeader("X-Device-Id", provision.code);
   http.addHeader("Authorization", "Bearer " + provision.secret);
-  if (conditional) http.addHeader("If-None-Match", String("\"") + configVersion + "\"");
+  if (!ifNoneMatch.isEmpty()) http.addHeader("If-None-Match", String("\"") + ifNoneMatch + "\"");
   if (strcmp(method, "POST") == 0) http.addHeader("Content-Type", "application/json");
   const int status = strcmp(method, "GET") == 0 ? http.GET() : http.POST(body);
   const long seconds = http.header("Retry-After").toInt();
   if (seconds > 0) retryAfter = uint32_t(std::min(seconds, 3600L)) * 1000;
-  if (status == 200 && http.getSize() <= 65536) response = http.getString();
+  if (status == 200 && http.getSize() <= 131072) response = http.getString();
   http.end();
   lastHttp = status;
   if (status == 401 || status == 403) authRetryAt = millis() + 300000;
@@ -144,7 +163,8 @@ int post(const char* path, JsonDocument& doc, String& response, uint32_t& retryA
 bool fetchConfig(bool conditional) {
   String body;
   uint32_t retryAfter;
-  const int status = request("GET", "/api/v1/device/config", "", body, retryAfter, conditional);
+  const int status = request("GET", "/api/v1/device/config", "", body, retryAfter,
+                             conditional ? String(configVersion) : "");
   if (status != 200) return conditional && status == 304;
   JsonDocument config;
   if (deserializeJson(config, body)) return false;
@@ -157,7 +177,47 @@ bool fetchConfig(bool conditional) {
   return true;
 }
 
-uint32_t heartbeat() {
+bool fetchRoster() {
+  if (!storageReady) return false;
+  String body;
+  uint32_t retryAfter;
+  const int status = request("GET", "/api/v1/device/roster", "", body, retryAfter, roster.currentVersion());
+  if (status == 304) return true;
+  if (status != 200) return false;
+  JsonDocument doc;
+  if (deserializeJson(doc, body)) return false;
+  const String newVersion = doc["roster_version"] | "";
+  JsonArrayConst cards = doc["cards"].as<JsonArrayConst>();
+  if (newVersion.isEmpty() || cards.isNull()) return false;
+  return roster.saveFromJson(cards, newVersion);
+}
+
+bool postOtaStatus(const String& targetVersion, const char* state, const String& detailCode,
+                   size_t bytes, size_t total, const char* runningVersion,
+                   uint32_t chipRevision) {
+  const auto clock = clockSample();
+  if (clock.seconds < plausibleTime) return false;
+  JsonDocument body;
+  body["device_id"] = provision.code;
+  body["target_version"] = targetVersion;
+  body["state"] = state;
+  body["reported_at"] = iso(clock.seconds);
+  auto detail = body["detail"].to<JsonObject>();
+  if (!detailCode.isEmpty()) detail["code"] = detailCode;
+  if (total > 0) {
+    detail["bytes"] = uint64_t(bytes);
+    detail["size"] = uint64_t(total);
+    detail["percent"] = int((uint64_t(bytes) * 100u) / total);
+  }
+  if (runningVersion && *runningVersion) detail["running_version"] = runningVersion;
+  detail["chip_revision"] = chipRevision;
+  String response;
+  uint32_t retryAfter;
+  const int status = post("/api/v1/device/ota/status", body, response, retryAfter);
+  return status == 204 || status == 200;
+}
+
+uint32_t heartbeat(bool& configured, bool& heartbeatOk) {
   const auto clock = clockSample();
   JsonDocument body;
   body["device_id"] = provision.code;
@@ -191,9 +251,17 @@ uint32_t heartbeat() {
   String response;
   uint32_t retryAfter;
   if (post("/api/v1/device/heartbeat", body, response, retryAfter) == 200) {
+    heartbeatOk = true;
     JsonDocument result;
-    if (!deserializeJson(result, response) && (result["config_version"] | configVersion) != configVersion)
-      fetchConfig(true);
+    if (!deserializeJson(result, response)) {
+      if ((result["config_version"] | configVersion) != configVersion) {
+        if (fetchConfig(true)) configured = true;
+      }
+      if (configured) otaManager.confirmBootValid();
+      otaManager.reportBootOutcome(postOtaStatus);
+      otaManager.handleOffer(result["ota"].as<JsonObjectConst>(), provision.origin, provision.code,
+                             provision.secret, provision.rootCa, oled, postOtaStatus);
+    }
   }
   return std::max(heartbeatMs, retryAfter);
 }
@@ -277,9 +345,14 @@ void networkTask(void*) {
   sntp_set_time_sync_notification_cb([](struct timeval* tv) { receivedNtp = uint32_t(tv->tv_sec); });
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   bool configured = false;
+  bool heartbeatOk = false;
+  const uint32_t bootAt = millis();
   uint32_t nextConfig = millis();
-  uint32_t nextHeartbeat = millis(), nextUpload = millis(), nextRtcUpdate = millis(), backoff = 2000;
+  uint32_t nextHeartbeat = millis(), nextUpload = millis(), nextRtcUpdate = millis(), nextRoster = millis(), backoff = 2000;
   for (;;) {
+    if (otaManager.isPendingVerify() && millis() - bootAt > 180000u) {
+      otaManager.triggerRollback();
+    }
     if (WiFi.status() == WL_CONNECTED) {
       if (receivedNtp.load() && due(nextRtcUpdate)) {
         updateRtc();
@@ -291,8 +364,12 @@ void networkTask(void*) {
           configured = fetchConfig(false);
           nextConfig = millis() + 30000;
         }
+        if (!authRetryAt && due(nextRoster)) {
+          const bool synced = fetchRoster();
+          nextRoster = millis() + (synced ? 300000u : 30000u);
+        }
         if (!authRetryAt && due(nextHeartbeat)) {
-          const auto interval = heartbeat();
+          const auto interval = heartbeat(configured, heartbeatOk);
           nextHeartbeat = millis() + interval;
         }
         if (!authRetryAt && storageReady && due(nextUpload)) {
@@ -305,8 +382,32 @@ void networkTask(void*) {
   }
 }
 
+void pushDisplayStatus() {
+  if (!oled.isReady()) return;
+  const auto clock = clockSample();
+  DisplayStatus s;
+  s.deviceCode = provision.code;
+  s.timeText = clockHms(clock.seconds);
+  s.usbMode = usbMode;
+  s.provisioned = provisioned;
+  s.wifiConnected = WiFi.status() == WL_CONNECTED;
+  s.wifiRssi = s.wifiConnected ? constrain(WiFi.RSSI(), -127, 0) : 0;
+  s.readerOk = readerReady.load();
+  s.rtcOk = rtcPresent && strcmp(clock.rtcStatus, "OK") == 0;
+  {
+    Lock lock(queueMutex);
+    s.pendingEvents = storageReady ? queue.items.size() : 0;
+  }
+  s.rosterCount = roster.count();
+  s.lastHttp = lastHttp.load();
+  oled.updateStatus(s);
+}
+
 void attend(const char* uid) {
+  String studentName, studentCode;
+  roster.lookup(uid, studentName, studentCode);
   if (!storageReady) {
+    oled.showTap(studentName, studentCode, uid, "NO STORE", "--:--:--", true);
     storageFailure();
     return;
   }
@@ -331,6 +432,7 @@ void attend(const char* uid) {
       saved = queue.append(sequence, payload);
     }
   }
+  oled.showTap(studentName, studentCode, uid, saved ? "SAVED" : "FAIL", clockHms(clock.seconds), !saved);
   if (saved) tapSaved();
   else storageFailure();
 }
@@ -371,6 +473,7 @@ void serialCommand(const char* line) {
     } else {
       provision = input;
       provisioned = true;
+      oled.showMessage("PROVISIONED", input.code, "Restart required", 5000);
       Serial.println("VIDYALAYAA PROVISION OK RESTART_REQUIRED");
     }
   } else {
@@ -393,8 +496,15 @@ void setup() {
   provisioned = provision.load();
   usbMode = !provisioned || digitalRead(usbModePin) == LOW;
   storageReady = queue.begin();
+  otaManager.begin(version);
+  if (otaManager.isPendingVerify() && !storageReady) {
+    otaManager.triggerRollback();
+  }
+  if (storageReady) roster.begin();
+  if (usbMode && storageReady) otaManager.confirmBootValid();
   Wire.begin(21, 22);
   Wire.setTimeOut(25);
+  if (oled.begin(busMutex)) oled.showBoot(version, provision.code.c_str());
   rtcPresent = rtc.begin(&Wire);
   if (clockState.begin("clock", false)) syncedRtc = clockState.getUInt("last_sync", 0);
   const auto initial = clockSample();
@@ -403,16 +513,22 @@ void setup() {
     settimeofday(&tv, nullptr);
   }
   readerReady = initReader();
-  if (!usbMode && xTaskCreate(networkTask, "vidya-network", 12288, nullptr, 1, nullptr) != pdPASS)
+  pushDisplayStatus();
+  if (!usbMode && xTaskCreate(networkTask, "vidya-network", 16384, nullptr, 1, nullptr) != pdPASS)
     Serial.println("VIDYALAYAA NETWORK ERROR TASK");
   serialCommand("STATUS");
 }
 
 void loop() {
-  static uint32_t nextProbe = millis() + 30000, lastTap = 0;
+  static uint32_t nextProbe = millis() + 30000, nextStatusDraw = millis() + 1000, lastTap = 0;
   static uint8_t clearReads = 2;
   static String lastUid;
   usb.poll(serialCommand);
+  if (due(nextStatusDraw)) {
+    pushDisplayStatus();
+    nextStatusDraw = millis() + 1000;
+  }
+  oled.refresh();
   if (due(nextProbe) && !enrollment.scanning()) {
     if (readerReady) {
       Lock lock(busMutex);

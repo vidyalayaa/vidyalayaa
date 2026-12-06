@@ -667,7 +667,35 @@ export function platformRouter(
         await platformTx(platform, res.locals.actor.id, (tx) =>
           paged(
             tx,
-            'SELECT d.id,d.school_id,d.device_code,d.name,d.status,d.firmware_version,d.last_seen_at,d.pending_event_count,d.reader_status,d.rtc_status,s.name AS school_name FROM devices d JOIN schools s ON s.id=d.school_id ORDER BY d.created_at DESC,d.id',
+            `SELECT d.id,d.school_id,d.device_code,d.name,d.hardware_serial,d.status,
+                    d.firmware_version,d.config_version,d.last_seen_at,d.last_sync_at,
+                    d.pending_event_count,d.last_purged_sequence,d.reader_status,d.rtc_status,
+                    d.wifi_rssi_dbm,d.storage_used_pct,d.hardware_model,
+                    d.verified_chip_revision,d.verified_flash_bytes,d.hardware_verified_at,
+                    d.hardware_verification_ref,d.revoked_at,d.revoked_reason,
+                    CASE WHEN d.last_seen_at >= now() - interval '3 minutes' THEN 'ONLINE' ELSE 'OFFLINE' END AS connectivity,
+                    s.name AS school_name,
+                    ota.version AS assigned_ota_version,
+                    ota.enabled AS assigned_ota_enabled,
+                    ota.reason AS assigned_ota_reason,
+                    ota.acceptance_ref AS assigned_ota_ref,
+                    ota.created_at AS assigned_ota_at,
+                    rel.channel AS assigned_ota_channel,
+                    rel.enabled AS assigned_release_enabled,
+                    rel.hardware_model AS assigned_release_hardware_model,
+                    rel.security_version AS assigned_release_security_version,
+                    rel.size AS assigned_release_size
+             FROM devices d
+             JOIN schools s ON s.id=d.school_id
+             LEFT JOIN LATERAL (
+               SELECT version,enabled,reason,acceptance_ref,created_at
+               FROM device_ota_assignments
+               WHERE device_id=d.id
+               ORDER BY enabled DESC,created_at DESC
+               LIMIT 1
+             ) ota ON true
+             LEFT JOIN firmware_releases rel ON rel.version=ota.version
+             ORDER BY d.created_at DESC,d.id`,
             [],
             req.query,
           ),
