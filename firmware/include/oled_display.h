@@ -141,7 +141,7 @@ class OledDisplay {
   }
 
  private:
-  Adafruit_SSD1306 oled{128, 64, &Wire, -1};
+  Adafruit_SSD1306 oled{128, 64, &Wire, -1, 100000UL, 100000UL};
   SemaphoreHandle_t busMutex = nullptr;
   SemaphoreHandle_t stateMutex = nullptr;
   bool ready = false;

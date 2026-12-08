@@ -37,22 +37,25 @@ class UsbEnrollment {
     return active;
   }
 
-  void sample(bool present, const uint8_t* uid, uint8_t size) {
-    if (!scanning()) return;
+  int sample(bool present, const uint8_t* uid, uint8_t size) {
+    if (!scanning()) return 0;
     if (!present) {
       if (clearReads < 2 && ++clearReads == 2) Serial.printf("VIDYALAYAA ARMED %s\n", scanId);
-      return;
+      return 0;
     }
     const bool newTap = clearReads >= 2;
     clearReads = 0;
-    if (!newTap) return;
+    if (!newTap) return 0;
     char hex[15]{};
+    int result = -1;
     if (formatCardUid(uid, size, hex)) {
       Serial.printf("VIDYALAYAA UID %s %s\n", scanId, hex);
+      result = 1;
     } else {
       Serial.printf("VIDYALAYAA ERROR %s CARD_TYPE\n", scanId);
     }
     active = false;
+    return result;
   }
 
  private:

@@ -108,7 +108,11 @@ function Guard() {
     location = useLocation();
   if (a.loading) return <Loading />;
   if (configured && !a.session)
-    return <Navigate to={`/login?returnTo=${encodeURIComponent(location.pathname)}`} replace />;
+    return location.pathname === '/' ? (
+      <Navigate to="/explore" replace />
+    ) : (
+      <Navigate to={`/login?returnTo=${encodeURIComponent(location.pathname)}`} replace />
+    );
   if (a.error instanceof HttpError && a.error.code === 'MFA_REQUIRED')
     return (
       <Navigate
@@ -382,10 +386,7 @@ function schoolRoutes() {
         }
       />
       <Route path="r/:resource" element={<ResourcePage />} />
-      <Route
-        path="attendance/issue-cards"
-        element={<Navigate to="../r/nfc_cards" replace />}
-      />
+      <Route path="attendance/issue-cards" element={<Navigate to="../r/nfc_cards" replace />} />
       <Route
         path="attendance/history"
         element={
