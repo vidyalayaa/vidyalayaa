@@ -326,9 +326,6 @@ export default function Explore() {
       <main id="explore-main" tabIndex={-1}>
         <section className="explore-hero explore-container" aria-labelledby="explore-title">
           <div className="explore-hero-copy">
-            <p className="explore-ai-badge">
-              <Sparkles size={14} /> THE AI-POWERED SCHOOL PLATFORM
-            </p>
             <h1 id="explore-title">
               School life.
               <br />
@@ -507,8 +504,11 @@ export default function Explore() {
 
             <div className="explore-ai-layout">
               <div className="explore-ai-grid">
-                {aiFeatures.map(({ Icon, tag, name, text }) => (
+                {aiFeatures.map(({ Icon, tag, name, text }, index) => (
                   <article key={tag} className="explore-ai-card">
+                    <span className="explore-card-number" aria-hidden="true">
+                      {String(index + 1).padStart(2, '0')}
+                    </span>
                     <div className="explore-feature-top">
                       <span className="explore-icon-tile">
                         <Icon size={20} />
@@ -520,6 +520,9 @@ export default function Explore() {
                   </article>
                 ))}
                 <article className="explore-ai-card explore-ai-card-staff">
+                  <span className="explore-card-number" aria-hidden="true">
+                    {String(aiFeatures.length + 1).padStart(2, '0')}
+                  </span>
                   <div className="explore-feature-top">
                     <span className="explore-icon-tile explore-icon-lilac">
                       <Users size={20} />
@@ -689,8 +692,11 @@ export default function Explore() {
               </p>
             </div>
             <div className="explore-features-grid">
-              {features.map(({ Icon, name, text, tag, className }) => (
+              {features.map(({ Icon, name, text, tag, className }, index) => (
                 <article key={tag} className={`explore-feature ${className}`}>
+                  <span className="explore-card-number" aria-hidden="true">
+                    {String(index + 1).padStart(2, '0')}
+                  </span>
                   <div className="explore-feature-top">
                     <Icon size={27} strokeWidth={1.5} />
                     <span>{tag}</span>
@@ -863,15 +869,24 @@ export default function Explore() {
           <span className="explore-cta-symbol" aria-hidden="true" />
         </section>
       </main>
-      <footer className="explore-footer explore-container">
-        <ExploreBrand />
-        <p>Your school. Your people. In sync.</p>
-        <a href="mailto:vidyalayaainfo@gmail.com">
-          Say hello
-          <ArrowUpRight size={14} />
-        </a>
-        <span>© {new Date().getFullYear()} Vidyalayaa</span>
-      </footer>
+      <div className="explore-footer-band">
+        <div className="explore-wordmark-wrap" aria-hidden="true">
+          <p className="explore-wordmark">VIDYALAYAA</p>
+        </div>
+        <footer className="explore-footer explore-container">
+          <div className="explore-footer-bottom">
+            <p>
+              <span>© {new Date().getFullYear()} Vidyalayaa</span>
+              <span aria-hidden="true">·</span>
+              <span>Your school. Your people. In sync.</span>
+            </p>
+            <a href="mailto:vidyalayaainfo@gmail.com">
+              vidyalayaainfo@gmail.com
+              <ArrowUpRight size={14} aria-hidden="true" />
+            </a>
+          </div>
+        </footer>
+      </div>
     </div>
   );
 }

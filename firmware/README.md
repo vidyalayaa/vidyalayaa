@@ -28,8 +28,25 @@ From the release bundle, use `py provision.py --port COM9 --status`. A fresh bar
 | PN532 in I²C mode | SDA GPIO21, SCL GPIO22, IRQ GPIO4, reset GPIO5, and common GND |
 | DS3231 with backup cell | SDA GPIO21, SCL GPIO22, and common GND |
 | 0.96" SSD1306 OLED (128×64, `0x3C`) | SDA GPIO21, SCL GPIO22, VCC 3.3V, and common GND |
-| Optional indicators | Green LED GPIO26, red LED GPIO27, buzzer GPIO25 |
+| Optional indicators | Common-cathode RGB LED (Red GPIO27 via 330 Ω, Green GPIO26 via 150 Ω, Blue GPIO33 via 150 Ω, common cathode to GND), buzzer GPIO25 |
 | USB enrollment mode | GPIO32 to GND before reset |
+
+### RGB Status LED Legend (Common Cathode)
+
+At power-on, the LED cycles through all status colors (`Red → Amber → Lime → Green → Cyan → Blue → Violet → White`, ~1.4 s) to verify all channels, then settles onto website lime green (`#c7f55b`) before switching to live device status. Channel PWM is balanced for `330 Ω` (Red) and `150 Ω` (Green/Blue) at `3.3 V` (`85%` default brightness, overridden by `feedback.led_brightness`).
+
+| State | Color & Pattern |
+| --- | --- |
+| Booting / Gate ready (Wi-Fi, NFC, RTC, storage OK) | Solid website lime green (`#c7f55b`) |
+| Online, uploading queued events | Gentle lime green pulse |
+| Attendance tap saved | Emerald green flash (400 ms) |
+| Wi-Fi offline (recording locally to queue) | Solid amber |
+| Auth error (`401`/`403`) or RTC warning | Slow amber blink |
+| Unprovisioned (needs USB setup) | Slow cyan breathing |
+| USB enrollment mode (idle / armed for card) | Solid blue / fast cyan pulse |
+| Card scanned in USB enrollment or provisioned OK | White-green flash |
+| OTA firmware update in progress | Fast violet pulse |
+| NFC reader missing / queue storage error / tap fail | Slow or fast red blink |
 
 Use compatible module supply levels and 3.3 V logic on ESP32 signal pins. Confirm your module’s pin names and I²C mode settings before wiring. This firmware supports 4- or 7-byte Type A card UIDs.
 

@@ -5,6 +5,7 @@
 #include <Preferences.h>
 #include <Update.h>
 #include <WiFiClientSecure.h>
+#include <atomic>
 #include <cstring>
 #include "esp_chip_info.h"
 #include "esp_flash.h"
@@ -42,6 +43,7 @@ class OtaManager {
   }
 
   bool isPendingVerify() const { return pendingVerify; }
+  bool isUpdating() const { return updating.load(); }
 
   bool confirmBootValid() {
     if (!pendingVerify) return true;
@@ -158,6 +160,7 @@ class OtaManager {
       return;
     }
 
+    UpdatingGuard guard(updating);
     postStatus(offer.version, "OFFERED", "ACCEPTED", 0, offer.size, currentVersion.c_str(),
                chip.revision);
     oled.showMessage("OTA UPDATE", offer.version, "Starting download...", 3000);
@@ -335,6 +338,13 @@ class OtaManager {
   String failedVersion;
   uint8_t failCount = 0;
   uint32_t retryAfterMs = 0;
+  std::atomic<bool> updating{false};
+
+  struct UpdatingGuard {
+    std::atomic<bool>& flag;
+    explicit UpdatingGuard(std::atomic<bool>& f) : flag(f) { flag = true; }
+    ~UpdatingGuard() { flag = false; }
+  };
 
   void recordFailure(const String& targetVersion, StatusPoster postStatus, const char* code,
                      size_t bytes, size_t total, uint32_t chipRevision) {
