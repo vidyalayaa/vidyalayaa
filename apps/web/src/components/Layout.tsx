@@ -34,6 +34,7 @@ import { configured, useAuth } from '../lib/auth';
 import { Button } from './ui/button';
 import { Dialog } from './ui/dialog';
 import SupportContact from './SupportContact';
+import { LegalLinks } from '../features/legal/LegalLinks';
 import { cn } from '../lib/utils';
 import { Loading } from './common';
 import { isSchoolLeadership, schoolPath } from '../lib/portals';
@@ -452,6 +453,7 @@ export default function Layout() {
             <ShieldCheck size={13} />
             Your school. Your data.
           </p>
+          <LegalLinks className="sidebar-legal-links" onNavigate={closeSchoolMenu} />
         </div>
       </aside>
       <div className="main-column">

@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { ThemeSelect } from '../../components/ThemeSelect';
+import { LegalLinks } from '../legal/LegalLinks';
 import './explore.css';
 
 const roles = [
@@ -263,14 +264,7 @@ export default function Explore() {
         Skip to content
       </a>
       <header className="explore-header">
-        <div className="explore-announcement">
-          <span className="explore-live-dot" /> A connected school. A calmer day.
-          <a className="explore-announcement-link" href="#ai">
-            <Sparkles size={13} /> New: AI study plans & result insights
-            <ArrowRight size={12} />
-          </a>
-        </div>
-        <div className="explore-container explore-header-inner">
+        <div className="explore-header-inner">
           <ExploreBrand />
           <nav className="explore-desktop-nav" aria-label="Explore navigation">
             <a className="explore-nav-ai" href="#ai">
@@ -280,11 +274,17 @@ export default function Explore() {
             <a href="#features">The platform</a>
             <a href="#getting-started">Getting started</a>
           </nav>
-          <div className="flex items-center gap-2">
+          <div className="explore-header-actions">
             <ThemeSelect compact />
+            <a
+              className="explore-header-link"
+              href="mailto:vidyalayaainfo@gmail.com?subject=Vidyalayaa%20school%20onboarding"
+            >
+              Contact
+            </a>
             <Link className="explore-button explore-button-dark explore-header-cta" to={entryPath}>
               {entryLabel}
-              <ArrowUpRight size={16} />
+              <ArrowUpRight size={15} />
             </Link>
             <button
               className="explore-menu-button"
@@ -294,7 +294,7 @@ export default function Explore() {
               aria-controls="explore-mobile-nav"
               onClick={() => setMenuOpen(!menuOpen)}
             >
-              {menuOpen ? <X /> : <Menu />}
+              {menuOpen ? <X size={18} /> : <Menu size={18} />}
             </button>
           </div>
         </div>
@@ -315,6 +315,13 @@ export default function Explore() {
                 <ChevronRight size={16} />
               </a>
             ))}
+            <a
+              href="mailto:vidyalayaainfo@gmail.com?subject=Vidyalayaa%20school%20onboarding"
+              onClick={() => setMenuOpen(false)}
+            >
+              Contact
+              <ArrowUpRight size={16} />
+            </a>
             <Link to={entryPath} onClick={() => setMenuOpen(false)}>
               {entryLabel}
               <ArrowUpRight size={16} />
@@ -880,6 +887,7 @@ export default function Explore() {
               <span aria-hidden="true">·</span>
               <span>Your school. Your people. In sync.</span>
             </p>
+            <LegalLinks className="explore-footer-links" />
             <a href="mailto:vidyalayaainfo@gmail.com">
               vidyalayaainfo@gmail.com
               <ArrowUpRight size={14} aria-hidden="true" />

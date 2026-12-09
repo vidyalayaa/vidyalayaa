@@ -25,6 +25,7 @@ import {
 import { safeReturnTo } from '../../lib/auth-return';
 import { Button } from '../../components/ui/button';
 import { ThemeSelect } from '../../components/ThemeSelect';
+import { LegalLinks } from '../legal/LegalLinks';
 export default function Login() {
   const navigate = useNavigate(),
     [params] = useSearchParams(),
@@ -394,6 +395,7 @@ export default function Login() {
             <ShieldCheck size={14} />
             Your school. Your data. Securely connected.
           </p>
+          <LegalLinks className="login-legal-links" />
         </div>
       </section>
     </div>

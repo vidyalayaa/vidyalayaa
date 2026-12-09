@@ -1,4 +1,5 @@
 import * as Sentry from '@sentry/react';
+import { readCookiePreferences } from './cookie-preferences';
 if (import.meta.env.VITE_SENTRY_DSN)
   Sentry.init({
     dsn: import.meta.env.VITE_SENTRY_DSN,
@@ -7,6 +8,7 @@ if (import.meta.env.VITE_SENTRY_DSN)
     defaultIntegrations: false,
     sendDefaultPii: false,
     beforeSend(event) {
+      if (!readCookiePreferences().diagnostics) return null;
       return {
         type: event.type,
         event_id: event.event_id,
@@ -33,5 +35,6 @@ if (import.meta.env.VITE_SENTRY_DSN)
     },
   });
 export function captureRenderFailure(error: Error) {
-  if (import.meta.env.VITE_SENTRY_DSN) Sentry.captureException(error);
+  if (import.meta.env.VITE_SENTRY_DSN && readCookiePreferences().diagnostics)
+    Sentry.captureException(error);
 }

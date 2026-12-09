@@ -4,6 +4,7 @@ import { ArrowRight, Compass, LogOut, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { ThemeSelect } from '../../components/ThemeSelect';
 import PendingInvitations from '../auth/PendingInvitations';
+import { LegalLinks } from '../legal/LegalLinks';
 import { ExploreBrand } from './Explore';
 import './explore.css';
 
@@ -91,7 +92,10 @@ export default function SchoolWelcome() {
           </p>
         )}
       </main>
-      <footer className="school-welcome-footer">Your school. Your people. In sync.</footer>
+      <footer className="school-welcome-footer">
+        <p>Your school. Your people. In sync.</p>
+        <LegalLinks className="school-welcome-legal-links" />
+      </footer>
     </div>
   );
 }
