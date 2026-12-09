@@ -55,6 +55,18 @@ const AccountSettings = lazy(() => import('./features/auth/AccountSettings'));
 const VerifyEmail = lazy(() => import('./features/auth/VerifyEmail'));
 const Explore = lazy(() => import('./features/explore/Explore'));
 const SchoolWelcome = lazy(() => import('./features/explore/SchoolWelcome'));
+const DisclaimerPage = lazy(() =>
+  import('./features/legal/LegalPages').then((m) => ({ default: m.DisclaimerPage })),
+);
+const TermsPage = lazy(() =>
+  import('./features/legal/LegalPages').then((m) => ({ default: m.TermsPage })),
+);
+const PrivacyPage = lazy(() =>
+  import('./features/legal/LegalPages').then((m) => ({ default: m.PrivacyPage })),
+);
+const CookiePreferencesPage = lazy(() =>
+  import('./features/legal/LegalPages').then((m) => ({ default: m.CookiePreferencesPage })),
+);
 const AttendanceHistory = lazy(() =>
   import('./features/operations/SchoolTools').then((m) => ({ default: m.AttendanceHistory })),
 );
@@ -474,6 +486,11 @@ const router = createBrowserRouter(
   createRoutesFromElements(
     <>
       <Route path="/explore" element={<Explore />} />
+      <Route path="/disclaimer" element={<DisclaimerPage />} />
+      <Route path="/terms" element={<TermsPage />} />
+      <Route path="/privacy" element={<PrivacyPage />} />
+      <Route path="/cookies" element={<CookiePreferencesPage />} />
+      <Route path="/cookie-preferences" element={<Navigate to="/cookies" replace />} />
       <Route path="/login" element={<Login />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
       <Route path="/auth/verify" element={<VerifyEmail />} />

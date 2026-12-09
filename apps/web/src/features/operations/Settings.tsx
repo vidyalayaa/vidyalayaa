@@ -18,6 +18,7 @@ import { label, display } from '../../lib/utils';
 import { schoolPath } from '../../lib/portals';
 import { Loading, ErrorState } from '../../components/common';
 import { AppearanceSettings } from '../../components/ThemeSelect';
+import { legalRoutes } from '../legal/LegalLinks';
 export default function Settings() {
   const a = useAuth(),
     [error, setError] = useState(''),
@@ -205,6 +206,23 @@ export default function Settings() {
           </div>
         </Panel>
       )}
+      <Panel
+        title="Policies &amp; cookie preferences"
+        subtitle="Review Vidyalayaa’s legal notices and manage browser storage preferences."
+        className="mb-6"
+      >
+        <div className="settings-body">
+          <div className="my-2 flex flex-wrap gap-2">
+            {legalRoutes.map((item) => (
+              <Button key={item.to} asChild variant="outline" size="sm">
+                <Link to={item.to}>
+                  {item.label} <ArrowUpRight size={14} />
+                </Link>
+              </Button>
+            ))}
+          </div>
+        </div>
+      </Panel>
       <Panel
         title="Explore your workspace"
         subtitle="Find the tools for every part of the school day."

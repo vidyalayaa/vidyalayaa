@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase, updateOwnAccount, useAuth } from './auth';
+import { readCookiePreferences } from './cookie-preferences';
 
 export const themeModes = {
   light: 'Light Mode',
@@ -33,6 +34,7 @@ function readTheme(key: string) {
 }
 
 function cacheTheme(key: string, mode: ThemeMode) {
+  if (!readCookiePreferences().preferences) return;
   try {
     localStorage.setItem(key, mode);
   } catch {
