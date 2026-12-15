@@ -278,7 +278,7 @@ export default function Explore() {
             <ThemeSelect compact />
             <a
               className="explore-header-link"
-              href="mailto:vidyalayaainfo@gmail.com?subject=Vidyalayaa%20school%20onboarding"
+              href="mailto:vidyalayaa.online@gmail.com?subject=Vidyalayaa%20school%20onboarding"
             >
               Contact
             </a>
@@ -316,7 +316,7 @@ export default function Explore() {
               </a>
             ))}
             <a
-              href="mailto:vidyalayaainfo@gmail.com?subject=Vidyalayaa%20school%20onboarding"
+              href="mailto:vidyalayaa.online@gmail.com?subject=Vidyalayaa%20school%20onboarding"
               onClick={() => setMenuOpen(false)}
             >
               Contact
@@ -863,7 +863,7 @@ export default function Explore() {
           <div className="explore-cta-actions">
             <a
               className="explore-button explore-button-lime"
-              href="mailto:vidyalayaainfo@gmail.com?subject=Vidyalayaa%20school%20onboarding"
+              href="mailto:vidyalayaa.online@gmail.com?subject=Vidyalayaa%20school%20onboarding"
             >
               Talk to Vidyalayaa
               <ArrowUpRight size={18} />
@@ -888,8 +888,8 @@ export default function Explore() {
               <span>Your school. Your people. In sync.</span>
             </p>
             <LegalLinks className="explore-footer-links" />
-            <a href="mailto:vidyalayaainfo@gmail.com">
-              vidyalayaainfo@gmail.com
+            <a href="mailto:vidyalayaa.online@gmail.com">
+              vidyalayaa.online@gmail.com
               <ArrowUpRight size={14} aria-hidden="true" />
             </a>
           </div>

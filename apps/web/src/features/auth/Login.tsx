@@ -387,7 +387,7 @@ export default function Login() {
               Explore Vidyalayaa <ArrowUpRight size={13} />
             </Link>
             <br />
-            <a href="mailto:vidyalayaainfo@gmail.com">
+            <a href="mailto:vidyalayaa.online@gmail.com">
               Get help with Vidyalayaa <ArrowUpRight size={13} />
             </a>
           </p>

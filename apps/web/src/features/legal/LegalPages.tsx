@@ -26,7 +26,7 @@ import '../explore/explore.css';
 import './legal.css';
 
 const LAST_UPDATED = 'December 2026';
-const CONTACT_EMAIL = 'vidyalayaainfo@gmail.com';
+const CONTACT_EMAIL = 'vidyalayaa.online@gmail.com';
 
 const routeIcons = {
   '/disclaimer': ShieldAlert,
