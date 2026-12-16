@@ -1,0 +1,13 @@
+User-agent: *
+Allow: /
+Disallow: /login
+Disallow: /auth/
+Disallow: /admin/
+Disallow: /principal/
+Disallow: /teacher/
+Disallow: /parent/
+Disallow: /student/
+Disallow: /platform/
+Disallow: /settings
+
+Sitemap: https://vidyalayaa.online/sitemap.xml
