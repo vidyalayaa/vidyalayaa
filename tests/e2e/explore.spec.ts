@@ -130,7 +130,7 @@ test('public Explore works without sign-in, private API requests, or layout over
     .scrollIntoViewIfNeeded();
   await expect(page.getByRole('link', { name: 'Talk to Vidyalayaa' })).toHaveAttribute(
     'href',
-    'mailto:vidyalayaa.online@gmail.com?subject=Vidyalayaa%20school%20onboarding',
+    'mailto:support@vidyalayaa.online?subject=Vidyalayaa%20school%20onboarding',
   );
   await page.screenshot({
     path: `test-results/explore-${test.info().project.name}.png`,

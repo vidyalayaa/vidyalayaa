@@ -130,7 +130,7 @@ for (const mode of ['light', 'dark', 'system', null] as const) {
             checked++;
             const sidebar = page.locator('aside.sidebar');
             if (supportOnly) {
-              const supportEmail = 'vidyalayaa.online@gmail.com';
+              const supportEmail = 'support@vidyalayaa.online';
               if (isMobile && portal === 'teacher') {
                 await expect
                   .poll(() =>

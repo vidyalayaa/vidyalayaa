@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { Button } from './ui/button';
 import { Dialog } from './ui/dialog';
 
-const supportEmail = 'vidyalayaa.online@gmail.com';
+const supportEmail = 'support@vidyalayaa.online';
 const gmailCompose =
   'https://mail.google.com/mail/?' +
   new URLSearchParams({
