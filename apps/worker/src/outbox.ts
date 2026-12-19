@@ -111,6 +111,21 @@ export async function drainOutbox(pool: pg.Pool, schoolId: string, encryptionKey
         pool,
         ctx,
         async (tx) => {
+          const notificationSettings = (
+            await tx.query<{
+              enabled: boolean;
+              channels: Record<string, boolean>;
+              kinds: Record<string, boolean>;
+            }>(
+              'SELECT enabled,channels,kinds FROM school_notification_settings WHERE school_id=$1',
+              [schoolId],
+            )
+          ).rows[0];
+          const disabledChannels = new Set(
+            Object.entries(notificationSettings?.channels ?? {})
+              .filter(([, isEnabled]) => isEnabled === false)
+              .map(([ch]) => ch),
+          );
           const school = (
             await tx.query('SELECT timezone,settings FROM schools WHERE id=$1', [schoolId])
           ).rows[0];
@@ -147,6 +162,7 @@ export async function drainOutbox(pool: pg.Pool, schoolId: string, encryptionKey
             timezone: school.timezone,
             locale: school.settings.locale === 'hi-IN' ? 'hi-IN' : 'en-IN',
             sub,
+            disabledChannels,
             recipients:
               job.kind === 'HOMEWORK'
                 ? !publication
@@ -193,11 +209,14 @@ export async function drainOutbox(pool: pg.Pool, schoolId: string, encryptionKey
       let retry = false;
       let next = 30;
       for (const parent of context.recipients) {
-        for (const channel of job.kind === 'CUSTOM'
-          ? ['PUSH']
-          : !parent.id || ['DEVICE_ALERT', 'SUBSCRIPTION_UPDATE'].includes(job.kind)
-            ? ['PUSH', 'EMAIL']
-            : ['PUSH', 'EMAIL', 'SMS']) {
+        const channels = (
+          job.kind === 'CUSTOM'
+            ? ['PUSH']
+            : !parent.id || ['DEVICE_ALERT', 'SUBSCRIPTION_UPDATE'].includes(job.kind)
+              ? ['PUSH', 'EMAIL']
+              : ['PUSH', 'EMAIL', 'SMS']
+        ).filter((ch) => !context.disabledChannels.has(ch));
+        for (const channel of channels) {
           const data = await transaction(pool, ctx, async (tx) => {
             const preference = (
               await tx.query(

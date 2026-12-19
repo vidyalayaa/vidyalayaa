@@ -654,3 +654,109 @@ it('queues a daily Super Admin notification once per local day and stops future 
   await run(f.schoolA);
   expect(await occurrences()).toEqual(queued);
 });
+
+it('skips generating and showing disabled SMS and EMAIL channels when disabled by school', async () => {
+  const current = await call('get', '/notifications/settings');
+  expect(
+    (
+      await call('put', '/notifications/settings').send({
+        ...defaultNotificationSettings,
+        version: current.body.version,
+        channels: { PUSH: true, EMAIL: false, SMS: false },
+      })
+    ).status,
+  ).toBe(200);
+
+  const outboxId = crypto.randomUUID();
+  await db.query(
+    "INSERT INTO notification_outbox(id,school_id,student_id,kind,dedupe_key,payload) VALUES($1,$2,$3,'ATTENDANCE_CORRECTED',$4,$5)",
+    [
+      outboxId,
+      f.schoolA,
+      f.student,
+      'disabled-ch-test:' + outboxId,
+      JSON.stringify({ attendance_status: 'PRESENT', attendance_date: '2026-12-19' }),
+    ],
+  );
+  const send = vi.spyOn(providers, 'deliver').mockResolvedValue('FCM-only');
+  try {
+    await drainOutbox(pools.worker, f.schoolA, key);
+  } finally {
+    send.mockRestore();
+  }
+  const createdChannels = (
+    await db.query('SELECT channel FROM notification_deliveries WHERE outbox_id=$1 ORDER BY channel', [
+      outboxId,
+    ])
+  ).rows.map((r) => r.channel);
+  expect(createdChannels).toEqual(['PUSH']);
+
+  // Also insert legacy disabled SMS/EMAIL rows and ensure API hides them.
+  await db.query(
+    "INSERT INTO notification_deliveries(school_id,outbox_id,parent_id,channel,status,last_error) VALUES($1,$2,$3,'EMAIL','SUPPRESSED','SCHOOL_POLICY_DISABLED'),($1,$2,$3,'SMS','SUPPRESSED','SCHOOL_POLICY_DISABLED')",
+    [f.schoolA, outboxId, f.parentId],
+  );
+  const inbox = await call('get', '/notifications?category=ATTENDANCE', 'admin');
+  expect(inbox.status).toBe(200);
+  expect(inbox.body.enabled_channels).toEqual(['PUSH']);
+  expect(inbox.body.data.map((r: { channel: string }) => r.channel)).toEqual(['PUSH']);
+
+  const deliv = await call('get', `/notifications/messages/${outboxId}/deliveries`, 'admin');
+  expect(deliv.status).toBe(200);
+  expect(deliv.body.data.map((r: { channel: string }) => r.channel)).toEqual(['PUSH']);
+
+  const saved = await call('get', '/notifications/settings');
+  expect(
+    (
+      await call('put', '/notifications/settings').send({
+        ...defaultNotificationSettings,
+        version: saved.body.version,
+      })
+    ).status,
+  ).toBe(200);
+});
+
+it('groups bulk same-second alerts separately from individual history', async () => {
+  const batchTs = '2026-12-18T11:20:35.156Z';
+  const id1 = crypto.randomUUID(),
+    id2 = crypto.randomUUID();
+  for (const id of [id1, id2]) {
+    await db.query(
+      "INSERT INTO notification_outbox(id,school_id,student_id,kind,dedupe_key,payload,status,created_at) VALUES($1,$2,$3,'ATTENDANCE_CORRECTED',$4,$5,'COMPLETED',$6)",
+      [
+        id,
+        f.schoolA,
+        f.student,
+        'bulk-test:' + id,
+        JSON.stringify({ attendance_status: 'PRESENT', attendance_date: '2026-12-18' }),
+        batchTs,
+      ],
+    );
+  }
+
+  const batches = await call('get', '/notifications/batches?category=ATTENDANCE', 'admin');
+  expect(batches.status, JSON.stringify(batches.body)).toBe(200);
+  const batch = batches.body.data.find(
+    (b: { kind: string; item_count: number }) =>
+      b.kind === 'ATTENDANCE_CORRECTED' && b.item_count === 2,
+  );
+  expect(batch).toBeTruthy();
+
+  const items = await call(
+    'get',
+    `/notifications/batches/items?kind=${encodeURIComponent(batch.kind)}&batch_at=${encodeURIComponent(batch.batch_at)}`,
+    'admin',
+  );
+  expect(items.status).toBe(200);
+  expect(items.body.total).toBe(2);
+
+  const individual = await call(
+    'get',
+    '/notifications/messages?scope=individual&kind=ATTENDANCE_CORRECTED',
+    'admin',
+  );
+  expect(individual.status).toBe(200);
+  const individualIds = individual.body.data.map((r: { id: string }) => r.id);
+  expect(individualIds).not.toContain(id1);
+  expect(individualIds).not.toContain(id2);
+});
