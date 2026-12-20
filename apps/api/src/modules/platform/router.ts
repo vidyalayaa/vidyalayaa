@@ -670,7 +670,7 @@ export function platformRouter(
             `SELECT d.id,d.school_id,d.device_code,d.name,d.hardware_serial,d.status,
                     d.firmware_version,d.config_version,d.last_seen_at,d.last_sync_at,
                     d.pending_event_count,d.last_purged_sequence,d.reader_status,d.rtc_status,
-                    d.wifi_rssi_dbm,d.storage_used_pct,d.hardware_model,
+                    d.wifi_rssi_dbm,d.storage_used_pct,d.battery_pct,d.charging_state,d.hardware_model,
                     d.verified_chip_revision,d.verified_flash_bytes,d.hardware_verified_at,
                     d.hardware_verification_ref,d.revoked_at,d.revoked_reason,
                     CASE WHEN d.last_seen_at >= now() - interval '3 minutes' THEN 'ONLINE' ELSE 'OFFLINE' END AS connectivity,

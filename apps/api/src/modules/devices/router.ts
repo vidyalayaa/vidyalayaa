@@ -148,16 +148,26 @@ export function deviceRouter(pool: pg.Pool, storage: SupabaseClient, releasePubl
               [d.id],
             )
           ).rows[0];
+          const batteryPct = b.battery_pct ?? null;
+          const chargingState = b.charging_state;
+          const batteryChanged =
+            prev &&
+            (prev.charging_state !== chargingState ||
+              (prev.battery_pct === null) !== (batteryPct === null) ||
+              (batteryPct !== null &&
+                prev.battery_pct !== null &&
+                Math.abs(Number(prev.battery_pct) - batteryPct) >= 5));
           if (
             !prev ||
             now.getTime() - prev.received_at.getTime() > 300000 ||
             prev.boot_id !== b.boot_id ||
             prev.reader_status !== b.reader_status ||
             prev.rtc_status !== b.rtc_status ||
-            prev.pending_events !== b.pending_events
+            prev.pending_events !== b.pending_events ||
+            batteryChanged
           )
             await tx.query(
-              'INSERT INTO device_heartbeats(school_id,device_id,device_time,skew_ms,boot_id,uptime_ms,firmware_version,pending_events,storage_used_pct,wifi_rssi_dbm,reader_status,rtc_status,boot_reference_time,last_ntp_sync,reset_reason,config_version,oldest_pending_sequence,last_sequence,applied_config_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)',
+              'INSERT INTO device_heartbeats(school_id,device_id,device_time,skew_ms,boot_id,uptime_ms,firmware_version,pending_events,storage_used_pct,wifi_rssi_dbm,reader_status,rtc_status,boot_reference_time,last_ntp_sync,reset_reason,config_version,oldest_pending_sequence,last_sequence,applied_config_version,battery_pct,charging_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)',
               [
                 d.schoolId,
                 d.id,
@@ -178,6 +188,8 @@ export function deviceRouter(pool: pg.Pool, storage: SupabaseClient, releasePubl
                 b.oldest_pending_sequence,
                 b.last_sequence,
                 b.config_version,
+                batteryPct,
+                chargingState,
               ],
             );
           for (const l of b.logs)
@@ -187,7 +199,7 @@ export function deviceRouter(pool: pg.Pool, storage: SupabaseClient, releasePubl
             );
           return (
             await tx.query(
-              'UPDATE devices SET last_seen_at=now(),pending_event_count=$2,reader_status=$3,rtc_status=$4,wifi_rssi_dbm=$5,storage_used_pct=$6,firmware_version=$7 WHERE id=$1 RETURNING config_version',
+              'UPDATE devices SET last_seen_at=now(),pending_event_count=$2,reader_status=$3,rtc_status=$4,wifi_rssi_dbm=$5,storage_used_pct=$6,firmware_version=$7,battery_pct=$8,charging_state=$9 WHERE id=$1 RETURNING config_version',
               [
                 d.id,
                 b.pending_events,
@@ -196,6 +208,8 @@ export function deviceRouter(pool: pg.Pool, storage: SupabaseClient, releasePubl
                 b.wifi_rssi_dbm,
                 b.storage_used_pct,
                 b.firmware_version,
+                batteryPct,
+                chargingState,
               ],
             )
           ).rows[0];
@@ -212,6 +226,11 @@ export function deviceRouter(pool: pg.Pool, storage: SupabaseClient, releasePubl
         alerts: [
           ...(Math.abs(skew) > 120000 ? ['RTC_DRIFT'] : []),
           ...(b.storage_used_pct >= 80 ? ['STORAGE_WARNING'] : []),
+          ...(typeof b.battery_pct === 'number' &&
+          b.battery_pct <= 20 &&
+          !['CHARGING', 'FULL'].includes(b.charging_state)
+            ? ['BATTERY_LOW']
+            : []),
         ],
       });
     }),
@@ -439,7 +458,7 @@ export function managementRouter(pool: pg.Pool) {
           (tx) =>
             paged(
               tx,
-              "SELECT d.id,d.device_code,d.name,d.location_id,d.status,d.firmware_version,d.last_seen_at,d.pending_event_count,d.reader_status,d.rtc_status,d.storage_used_pct,d.wifi_rssi_dbm,d.config_version,d.config,l.name AS location_name,l.location_type,coalesce(d.status='ACTIVE' AND d.last_seen_at>=now()-make_interval(mins=>app.reader_offline_minutes(s.settings)),false) AS online FROM devices d JOIN schools s ON s.id=d.school_id LEFT JOIN device_locations l ON l.school_id=d.school_id AND l.id=d.location_id WHERE d.school_id=$1 ORDER BY d.name,d.id",
+              "SELECT d.id,d.device_code,d.name,d.location_id,d.status,d.firmware_version,d.last_seen_at,d.pending_event_count,d.reader_status,d.rtc_status,d.storage_used_pct,d.wifi_rssi_dbm,d.battery_pct,d.charging_state,d.config_version,d.config,l.name AS location_name,l.location_type,coalesce(d.status='ACTIVE' AND d.last_seen_at>=now()-make_interval(mins=>app.reader_offline_minutes(s.settings)),false) AS online FROM devices d JOIN schools s ON s.id=d.school_id LEFT JOIN device_locations l ON l.school_id=d.school_id AND l.id=d.location_id WHERE d.school_id=$1 ORDER BY d.name,d.id",
               [a.context.schoolId],
               req.query,
             ),
@@ -473,7 +492,7 @@ export function managementRouter(pool: pg.Pool) {
               tx,
               kind === 'logs'
                 ? 'SELECT id,received_at,level,code,detail FROM device_logs WHERE school_id=$1 AND device_id=$2 ORDER BY received_at DESC,id DESC'
-                : 'SELECT id,received_at,pending_events,storage_used_pct,reader_status,rtc_status,wifi_rssi_dbm,last_ntp_sync,reset_reason,config_version,skew_ms FROM device_heartbeats WHERE school_id=$1 AND device_id=$2 ORDER BY received_at DESC,id DESC',
+                : 'SELECT id,received_at,pending_events,storage_used_pct,reader_status,rtc_status,wifi_rssi_dbm,battery_pct,charging_state,last_ntp_sync,reset_reason,config_version,skew_ms FROM device_heartbeats WHERE school_id=$1 AND device_id=$2 ORDER BY received_at DESC,id DESC',
               [a.context.schoolId, id],
               req.query,
             );

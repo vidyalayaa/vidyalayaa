@@ -16,6 +16,8 @@ struct DisplayStatus {
   size_t pendingEvents = 0;
   size_t rosterCount = 0;
   int lastHttp = 0;
+  int batteryPct = -1;
+  String chargingState = "UNKNOWN";
 };
 
 class OledDisplay {
@@ -197,7 +199,20 @@ class OledDisplay {
     oled.printf("NFC:%s RTC:%s API:%d", s.readerOk ? "OK" : "ER", s.rtcOk ? "OK" : "ER",
                 s.lastHttp);
     oled.setCursor(0, 56);
-    oled.printf("Q:%u  Roster:%u", unsigned(s.pendingEvents), unsigned(s.rosterCount));
+    if (s.batteryPct >= 0) {
+      const char *suffix = s.chargingState == "CHARGING" ? "+"
+                           : s.chargingState == "FULL"   ? "F"
+                                                         : "";
+      oled.printf("Q:%u R:%u BAT:%d%%%s", unsigned(s.pendingEvents),
+                  unsigned(s.rosterCount), s.batteryPct, suffix);
+    } else if (s.chargingState == "CHARGING" || s.chargingState == "FULL") {
+      oled.printf("Q:%u R:%u %s", unsigned(s.pendingEvents),
+                  unsigned(s.rosterCount),
+                  s.chargingState == "CHARGING" ? "CHG" : "FULL");
+    } else {
+      oled.printf("Q:%u  Roster:%u", unsigned(s.pendingEvents),
+                  unsigned(s.rosterCount));
+    }
   }
 
   void drawOverlay(const String& hdr, const String& tm, const String& l1, const String& l2,

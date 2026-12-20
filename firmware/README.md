@@ -29,6 +29,7 @@ From the release bundle, use `py provision.py --port COM9 --status`. A fresh bar
 | DS3231 with backup cell | SDA GPIO21, SCL GPIO22, and common GND |
 | 0.96" SSD1306 OLED (128×64, `0x3C`) | SDA GPIO21, SCL GPIO22, VCC 3.3V, and common GND |
 | Optional indicators | Common-cathode RGB LED (Red GPIO27 via 330 Ω, Green GPIO26 via 150 Ω, Blue GPIO33 via 150 Ω, common cathode to GND), buzzer GPIO25 |
+| Battery & charging (optional) | 1S LiPo voltage divider (e.g. `100 kΩ + 100 kΩ` across `BAT+` to `GND`) → **GPIO34** (`ADC1_CH6`); TP4056 `CHRG` → **GPIO35**, `STDBY` → **GPIO39** (each with an external **10 kΩ pull-up to 3.3 V**, as ESP32 input-only pins lack internal pull-ups). Override pins/ratio via `BATTERY_ADC_PIN`, `BATTERY_CHRG_PIN`, `BATTERY_STDBY_PIN`, and `BATTERY_DIVIDER_RATIO` build flags. |
 | USB enrollment mode | GPIO32 to GND before reset |
 
 ### RGB Status LED Legend (Common Cathode)

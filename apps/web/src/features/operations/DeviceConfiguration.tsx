@@ -28,11 +28,16 @@ export default function DeviceConfiguration({
     qc = useQueryClient(),
     [error, setError] = useState(''),
     [page, setPage] = useState(1),
+    [healthPage, setHealthPage] = useState(1),
     config = (device.config || {}) as Record<string, unknown>,
     feedback = (config.feedback || {}) as Record<string, unknown>;
   const history = useQuery({
     queryKey: [a.school, 'device-config', device.id, page],
     queryFn: () => api<Page>(`/devices/${device.id}/configurations?page=${page}`),
+  });
+  const health = useQuery({
+    queryKey: [a.school, 'device-health', device.id, healthPage],
+    queryFn: () => api<Page>(`/devices/${device.id}/health?kind=heartbeats&page=${healthPage}`),
   });
   const save = useMutation({
     mutationFn: (body: Record<string, unknown>) =>
@@ -155,6 +160,42 @@ export default function DeviceConfiguration({
           )}
         </div>
       </form>
+      <h3 className="mb-3 mt-6 font-semibold">Battery &amp; health history</h3>
+      {health.error ? (
+        <ErrorState error={health.error} />
+      ) : health.data?.data.length ? (
+        <DataTable
+          rows={health.data.data}
+          columns={[
+            'received_at',
+            'battery_pct',
+            'charging_state',
+            'reader_status',
+            'rtc_status',
+            'wifi_rssi_dbm',
+            'storage_used_pct',
+          ]}
+          renderCell={(column, row) => {
+            if (column === 'battery_pct')
+              return typeof row.battery_pct === 'number' ? `${row.battery_pct}%` : '—';
+            if (column === 'charging_state')
+              return row.charging_state ? label(String(row.charging_state)) : 'Unknown';
+            if (column === 'storage_used_pct')
+              return typeof row.storage_used_pct === 'number' ? `${row.storage_used_pct}%` : '—';
+            if (column === 'wifi_rssi_dbm')
+              return typeof row.wifi_rssi_dbm === 'number' ? `${row.wifi_rssi_dbm} dBm` : '—';
+            return undefined;
+          }}
+        />
+      ) : (
+        <p className="text-sm text-stone-500">No heartbeat telemetry has been recorded yet.</p>
+      )}
+      <Pagination
+        total={health.data?.total}
+        page={healthPage}
+        pageSize={health.data?.page_size}
+        onPage={setHealthPage}
+      />
       <h3 className="mb-3 mt-6 font-semibold">Configuration history</h3>
       {history.error ? (
         <ErrorState error={history.error} />

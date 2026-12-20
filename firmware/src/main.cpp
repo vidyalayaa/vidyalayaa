@@ -1,3 +1,4 @@
+#include "battery_monitor.h"
 #include "durable_queue.h"
 #include "esp_sntp.h"
 #include "esp_system.h"
@@ -20,7 +21,7 @@
 extern "C" bool verifyRollbackLater() { return true; }
 
 namespace {
-constexpr char version[] = "1.2.5";
+constexpr char version[] = "1.2.6";
 constexpr int greenLed = 26, redLed = 27, blueLed = 33, buzzer = 25,
               usbModePin = 32;
 constexpr uint32_t plausibleTime = 1704067200, trustedRtcAge = 7 * 86400;
@@ -33,6 +34,7 @@ OledDisplay oled;
 RgbLed rgbLed;
 OtaManager otaManager;
 StudentRoster roster;
+BatteryMonitor battery;
 ReaderProvisioning provision;
 UsbEnrollment enrollment;
 UsbLines<6144> usb;
@@ -282,6 +284,12 @@ uint32_t heartbeat(bool &configured, bool &heartbeatOk) {
   else
     body["last_ntp_sync"] = nullptr;
   body["wifi_rssi_dbm"] = constrain(WiFi.RSSI(), -127, 0);
+  const auto bat = battery.sample();
+  if (bat.valid && bat.percent >= 0)
+    body["battery_pct"] = bat.percent;
+  else
+    body["battery_pct"] = nullptr;
+  body["charging_state"] = bat.chargingState;
   body["reset_reason"] = String(int(esp_reset_reason()));
   {
     Lock lock(queueMutex);
@@ -489,6 +497,9 @@ void syncStatusIndicators() {
   }
   s.rosterCount = roster.count();
   s.lastHttp = lastHttp.load();
+  const auto bat = battery.sample();
+  s.batteryPct = bat.valid ? bat.percent : -1;
+  s.chargingState = bat.chargingState;
   updateStatusLed(s);
   if (oled.isReady())
     oled.updateStatus(s);
@@ -568,14 +579,17 @@ bool matchesQueue(const String &code) {
 void serialCommand(const char *line) {
   if (!strcmp(line, "STATUS")) {
     const auto clock = clockSample();
+    const auto bat = battery.sample();
     Lock lock(queueMutex);
     Serial.printf("VIDYALAYAA STATUS firmware=%s mode=%s provisioned=%u nfc=%s "
-                  "rtc=%s storage=%s wifi=%u api=%d pending=%u\n",
+                  "rtc=%s storage=%s wifi=%u api=%d pending=%u battery=%d "
+                  "battery_mv=%u charging=%s\n",
                   version, usbMode ? "enrollment" : "gate",
                   unsigned(provisioned), readerReady ? "OK" : "MISSING",
                   clock.rtcStatus, storageReady ? "OK" : "UNAVAILABLE",
                   unsigned(WiFi.status() == WL_CONNECTED), lastHttp.load(),
-                  unsigned(queue.items.size()));
+                  unsigned(queue.items.size()), bat.percent,
+                  unsigned(bat.millivolts), bat.chargingState);
   } else if (!strncmp(line, "PROVISION ", 10)) {
     if (!usbMode) {
       Serial.println("VIDYALAYAA PROVISION ERROR MODE");
@@ -606,6 +620,7 @@ void setup() {
   Serial.begin(115200);
   pinMode(usbModePin, INPUT_PULLUP);
   pinMode(buzzer, OUTPUT);
+  battery.begin();
   // Power-on indicator: glow website lime green (#c7f55b) immediately on boot.
   rgbLed.begin(redLed, greenLed, blueLed, ledBrightness.load());
   busMutex = xSemaphoreCreateMutex();

@@ -14,6 +14,10 @@ import {
   Wifi,
   Radio,
   ShieldCheck,
+  BatteryCharging,
+  BatteryFull,
+  BatteryMedium,
+  BatteryLow,
   Check,
   X,
   FileText,
@@ -354,6 +358,53 @@ export function Devices() {
                 <dt>Reader / clock</dt>
                 <dd>
                   {String(d.reader_status)} / {String(d.rtc_status)}
+                </dd>
+              </div>
+              <div>
+                <dt>Battery / charging</dt>
+                <dd className="inline-flex items-center gap-1.5">
+                  {(() => {
+                    const pct = typeof d.battery_pct === 'number' ? d.battery_pct : null;
+                    const charge = String(d.charging_state || 'UNKNOWN');
+                    const Icon =
+                      charge === 'CHARGING'
+                        ? BatteryCharging
+                        : pct !== null && pct >= 80
+                          ? BatteryFull
+                          : pct !== null && pct <= 20
+                            ? BatteryLow
+                            : BatteryMedium;
+                    const chargeText =
+                      charge === 'CHARGING'
+                        ? 'Charging'
+                        : charge === 'FULL'
+                          ? 'Full'
+                          : charge === 'DISCHARGING'
+                            ? 'On battery'
+                            : charge === 'NOT_CHARGING'
+                              ? 'Not charging'
+                              : '';
+                    if (pct === null && !chargeText) return 'Not reported';
+                    return (
+                      <>
+                        <Icon
+                          size={14}
+                          aria-hidden="true"
+                          className={
+                            charge === 'CHARGING' || charge === 'FULL'
+                              ? 'text-emerald-600'
+                              : pct !== null && pct <= 20
+                                ? 'text-red-600'
+                                : 'text-stone-600'
+                          }
+                        />
+                        <span>
+                          {pct !== null ? `${pct}%` : '—'}
+                          {chargeText ? ` · ${chargeText}` : ''}
+                        </span>
+                      </>
+                    );
+                  })()}
                 </dd>
               </div>
               <div>

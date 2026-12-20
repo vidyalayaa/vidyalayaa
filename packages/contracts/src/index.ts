@@ -137,6 +137,14 @@ export const batchSchema = z
     if (b.events.some((e, i) => i > 0 && e.sequence_number <= b.events[i - 1].sequence_number))
       c.addIssue({ code: 'custom', message: 'Events must be in ascending sequence order' });
   });
+export const chargingStateSchema = z.enum([
+  'CHARGING',
+  'DISCHARGING',
+  'FULL',
+  'NOT_CHARGING',
+  'UNKNOWN',
+]);
+export type ChargingState = z.infer<typeof chargingStateSchema>;
 export const heartbeatSchema = z
   .object({
     device_id: text,
@@ -153,6 +161,8 @@ export const heartbeatSchema = z
     rtc_status: z.enum(['OK', 'DRIFT', 'LOST_POWER', 'UNKNOWN']),
     last_ntp_sync: z.string().datetime().nullable(),
     wifi_rssi_dbm: z.number().int().min(-127).max(0).nullable(),
+    battery_pct: z.number().int().min(0).max(100).nullable().optional(),
+    charging_state: chargingStateSchema.optional().default('UNKNOWN'),
     reset_reason: text,
     logs: z
       .array(

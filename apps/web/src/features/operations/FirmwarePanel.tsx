@@ -49,6 +49,26 @@ function formatSignal(rssi: unknown): string {
   return `${rssi} dBm (${quality})`;
 }
 
+function formatBattery(pct: unknown): string {
+  return typeof pct === 'number' ? `${pct}%` : '—';
+}
+
+function batteryTone(pct: unknown, charging: unknown): string {
+  const state = String(charging ?? 'UNKNOWN');
+  if (state === 'CHARGING' || state === 'FULL') return 'badge badge-green';
+  if (typeof pct !== 'number') return 'badge badge-neutral';
+  if (pct <= 20) return 'badge badge-red';
+  if (pct < 50) return 'badge badge-amber';
+  return 'badge badge-green';
+}
+
+function chargingTone(charging: unknown): string {
+  const state = String(charging ?? 'UNKNOWN');
+  if (state === 'CHARGING' || state === 'FULL') return 'badge badge-green';
+  if (state === 'DISCHARGING') return 'badge badge-amber';
+  return 'badge badge-neutral';
+}
+
 function DetailRow({ name, value }: { name: string; value: string }) {
   return (
     <div className="flex items-start justify-between gap-3 py-1.5 border-b border-stone-200/15 last:border-b-0 text-sm">
@@ -192,6 +212,8 @@ export default function FirmwarePanel() {
               'assigned_ota_version',
               'reader_status',
               'rtc_status',
+              'battery_pct',
+              'charging_state',
             ]}
             renderCell={(column, row) => {
               if (
@@ -201,6 +223,20 @@ export default function FirmwarePanel() {
                 column === 'rtc_status'
               ) {
                 return <span className={statusTone(row[column])}>{label(String(row[column] || 'UNKNOWN'))}</span>;
+              }
+              if (column === 'battery_pct') {
+                return (
+                  <span className={batteryTone(row.battery_pct, row.charging_state)}>
+                    {formatBattery(row.battery_pct)}
+                  </span>
+                );
+              }
+              if (column === 'charging_state') {
+                return (
+                  <span className={chargingTone(row.charging_state)}>
+                    {label(String(row.charging_state || 'UNKNOWN'))}
+                  </span>
+                );
               }
               if (column === 'assigned_ota_version') {
                 if (!row.assigned_ota_version) return '—';
@@ -286,6 +322,11 @@ export default function FirmwarePanel() {
               <DetailRow name="NFC reader" value={String(selectedDevice.reader_status || 'UNKNOWN')} />
               <DetailRow name="DS3231 RTC" value={String(selectedDevice.rtc_status || 'UNKNOWN')} />
               <DetailRow name="Wi-Fi signal" value={formatSignal(selectedDevice.wifi_rssi_dbm)} />
+              <DetailRow name="Battery" value={formatBattery(selectedDevice.battery_pct)} />
+              <DetailRow
+                name="Charging state"
+                value={label(String(selectedDevice.charging_state || 'UNKNOWN'))}
+              />
               <DetailRow
                 name="Storage used"
                 value={
