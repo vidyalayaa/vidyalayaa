@@ -1,9 +1,8 @@
-#include <Adafruit_PN532.h>
-#include <Wire.h>
+#include "rc522_reader.h"
 #include "usb_enrollment.h"
 
 namespace {
-Adafruit_PN532 nfc(4, 5, &Wire);
+Rc522Reader nfc;
 UsbEnrollment enrollment;
 UsbLines<64> usb;
 bool readerReady = false;
@@ -11,16 +10,14 @@ bool readerReady = false;
 
 void setup() {
   Serial.begin(115200);
-  Wire.begin(21, 22);
-  nfc.begin();
-  readerReady = nfc.getFirmwareVersion() && nfc.SAMConfig() && nfc.setPassiveActivationRetries(1);
+  readerReady = nfc.begin();
 }
 
 void loop() {
   usb.poll([](const char* line) { enrollment.command(line, true, readerReady); });
   if (enrollment.scanning()) {
-    uint8_t uid[256]{}, size = 0;
-    const bool present = nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &size, 120);
+    uint8_t uid[16]{}, size = 0;
+    const bool present = nfc.readUid(uid, size, sizeof(uid));
     enrollment.sample(present, uid, size);
   }
   delay(5);

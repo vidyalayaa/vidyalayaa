@@ -25,7 +25,7 @@ From the release bundle, use `py provision.py --port COM9 --status`. A fresh bar
 
 | Peripheral | ESP32 pins |
 | --- | --- |
-| PN532 in I²C mode | SDA GPIO21, SCL GPIO22, IRQ GPIO4, reset GPIO5, and common GND |
+| RC522 (MFRC522) in SPI mode | SDA/SS GPIO5, SCK GPIO18, MOSI GPIO23, MISO GPIO19, RST GPIO4, VCC 3.3V, and common GND |
 | DS3231 with backup cell | SDA GPIO21, SCL GPIO22, and common GND |
 | 0.96" SSD1306 OLED (128×64, `0x3C`) | SDA GPIO21, SCL GPIO22, VCC 3.3V, and common GND |
 | Optional indicators | Common-cathode RGB LED (Red GPIO27 via 330 Ω, Green GPIO26 via 150 Ω, Blue GPIO33 via 150 Ω, common cathode to GND), buzzer GPIO25 |
@@ -49,11 +49,11 @@ At power-on, the LED cycles through all status colors (`Red → Amber → Lime �
 | OTA firmware update in progress | Fast violet pulse |
 | NFC reader missing / queue storage error / tap fail | Slow or fast red blink |
 
-Use compatible module supply levels and 3.3 V logic on ESP32 signal pins. Confirm your module’s pin names and I²C mode settings before wiring. This firmware supports 4- or 7-byte Type A card UIDs.
+Use compatible module supply levels and 3.3 V logic on ESP32 signal pins (never power the RC522 from 5 V). Confirm your module’s pin names before wiring. This firmware supports 4- or 7-byte Type A card UIDs.
 
 ## Provision a gate reader
 
-The Super Admin first saves the reader API origin and its trusted root CA PEM in **Platform → Device inventory → Device provisioning**. School Admins then use **NFC devices → Set up over USB** for the claimed reader in desktop Chrome or Edge. Start the board in USB setup mode, connect it, enter the Wi-Fi name, password and current Device Secret, then select **Save to ESP32**. The website includes the approved API settings automatically. A PN532 and RTC are optional for this setup. After the ESP32 confirms saving, remove the GPIO32 jumper and reset to start gate mode. Repeat the USB setup to apply an updated certificate or Wi-Fi settings.
+The Super Admin first saves the reader API origin and its trusted root CA PEM in **Platform → Device inventory → Device provisioning**. School Admins then use **NFC devices → Set up over USB** for the claimed reader in desktop Chrome or Edge. Start the board in USB setup mode, connect it, enter the Wi-Fi name, password and current Device Secret, then select **Save to ESP32**. The website includes the approved API settings automatically. An RC522 and RTC are optional for this setup. After the ESP32 confirms saving, remove the GPIO32 jumper and reset to start gate mode. Repeat the USB setup to apply an updated certificate or Wi-Fi settings.
 
 1. As Super Admin, register the unit. As School Admin, claim it into its attendance location with the device code and claim code.
 2. Connect the ESP32 over USB and start it in USB enrollment mode. Have the **ESP32-reachable HTTPS API origin** and the corresponding trusted root CA PEM available. A browser URL or a laptop’s `127.0.0.1` address cannot serve as the reader’s API endpoint.
@@ -75,5 +75,5 @@ The separate `enrollment` PlatformIO target remains available for a USB-only rea
 - Gate mode checks HTTPS certificates, reports heartbeat, and uploads in a background task so network latency does not block card reads.
 - The queue reserves a persistent sequence and stores a CRC-checked file before the green feedback. Upload retries use the original event UUID. Only the acknowledged prefix is purged.
 - The DS3231 uses UTC. NTP refreshes its last trusted sync. Missing or suspect time is sent with its trust source so the server can reconstruct or quarantine it.
-- The local build and bare-board check are separate from school acceptance. Test PN532 card reads, DS3231 backup time, Wi-Fi loss and recovery, power cuts with queued taps, and the real attendance API before using it at a live school gate.
+- The local build and bare-board check are separate from school acceptance. Test RC522 card reads, DS3231 backup time, Wi-Fi loss and recovery, power cuts with queued taps, and the real attendance API before using it at a live school gate.
 - The DevKit firmware supports OTA updates via `/api/v1/device/heartbeat`, `/api/v1/device/ota/image/:version`, and `/api/v1/device/ota/status` using `app0`/`app1` OTA partitions with SHA-256 verification and automatic bootloader rollback on boot/self-check failure. The `firmware-production/` ESP-IDF profile separately enforces Secure Boot V2 and flash encryption.

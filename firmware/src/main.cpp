@@ -5,11 +5,11 @@
 #include "esp_timer.h"
 #include "oled_display.h"
 #include "ota_manager.h"
+#include "rc522_reader.h"
 #include "reader_provisioning.h"
 #include "rgb_led.h"
 #include "student_roster.h"
 #include "usb_enrollment.h"
-#include <Adafruit_PN532.h>
 #include <HTTPClient.h>
 #include <RTClib.h>
 #include <WiFi.h>
@@ -21,12 +21,12 @@
 extern "C" bool verifyRollbackLater() { return true; }
 
 namespace {
-constexpr char version[] = "1.2.6";
+constexpr char version[] = "1.2.7";
 constexpr int greenLed = 26, redLed = 27, blueLed = 33, buzzer = 25,
               usbModePin = 32;
 constexpr uint32_t plausibleTime = 1704067200, trustedRtcAge = 7 * 86400;
-constexpr size_t batchLimit = 25;
-Adafruit_PN532 nfc(4, 5, &Wire);
+constexpr size_t batchLimit = 8;
+Rc522Reader nfc;
 RTC_DS3231 rtc;
 Preferences clockState;
 DurableQueue queue;
@@ -49,6 +49,8 @@ uint32_t heartbeatMs = 60000, rtcUpdateMs = 21600000, configVersion = 1;
 uint32_t authRetryAt = 0;
 size_t batchMax = batchLimit;
 String bootId;
+String locationName;
+portMUX_TYPE uiSpinlock = portMUX_INITIALIZER_UNLOCKED;
 
 class Lock {
 public:
@@ -86,16 +88,26 @@ String iso(uint32_t seconds) {
   return out;
 }
 
-String clockHms(uint32_t seconds) {
+String clock12h(uint32_t seconds) {
   if (!seconds)
-    return "--:--:--";
-  // Display local IST (UTC+05:30) on OLED while keeping RTC and API payloads in
-  // UTC.
+    return "--:--";
+  // Display local IST (UTC+05:30) on OLED while keeping RTC and API payloads in UTC.
   const time_t value = seconds + 19800u;
   struct tm localTm;
   gmtime_r(&value, &localTm);
   char out[12];
-  strftime(out, sizeof(out), "%H:%M:%S", &localTm);
+  strftime(out, sizeof(out), "%I:%M %p", &localTm);
+  return out[0] == '0' ? String(out + 1) : String(out);
+}
+
+String clockDate(uint32_t seconds) {
+  if (!seconds)
+    return "";
+  const time_t value = seconds + 19800u;
+  struct tm localTm;
+  gmtime_r(&value, &localTm);
+  char out[16];
+  strftime(out, sizeof(out), "%a, %d %b", &localTm);
   return out;
 }
 
@@ -160,7 +172,7 @@ int request(const char *method, const char *path, const String &body,
   tls.setCACert(provision.rootCa.c_str());
   HTTPClient http;
   http.setConnectTimeout(5000);
-  http.setTimeout(7000);
+  http.setTimeout(25000);
   if (!http.begin(tls, provision.origin + path))
     return -1;
   const char *headers[] = {"Retry-After"};
@@ -214,6 +226,13 @@ bool fetchConfig(bool conditional) {
   const uint32_t rawBrightness = config["feedback"]["led_brightness"] | 85u;
   ledBrightness = uint8_t(rawBrightness > 100u ? 100u : rawBrightness);
   rgbLed.setBrightness(ledBrightness.load());
+  const String loc = config["location"]["name"] | "";
+  if (!loc.isEmpty()) {
+    portENTER_CRITICAL(&uiSpinlock);
+    locationName = loc;
+    portEXIT_CRITICAL(&uiSpinlock);
+    clockState.putString("loc", loc);
+  }
   return true;
 }
 
@@ -329,7 +348,7 @@ uint32_t heartbeat(bool &configured, bool &heartbeatOk) {
   return std::max(heartbeatMs, retryAfter);
 }
 
-void syncAck() {
+void syncAck(uint64_t *nextExpected = nullptr) {
   JsonDocument body;
   body["device_id"] = provision.code;
   body["boot_id"] = bootId;
@@ -341,7 +360,13 @@ void syncAck() {
   }
   String response;
   uint32_t retryAfter;
-  post("/api/v1/device/sync-ack", body, response, retryAfter);
+  if (post("/api/v1/device/sync-ack", body, response, retryAfter) == 200 &&
+      nextExpected) {
+    JsonDocument reply;
+    if (!deserializeJson(reply, response)) {
+      *nextExpected = reply["next_expected_sequence"] | 0ULL;
+    }
+  }
 }
 
 uint32_t syncQueue(uint32_t &backoff) {
@@ -372,15 +397,23 @@ uint32_t syncQueue(uint32_t &backoff) {
     return 2200;
   String response;
   uint32_t retryAfter;
-  if (post("/api/v1/device/events/batch", batch, response, retryAfter) == 200) {
+  const int status =
+      post("/api/v1/device/events/batch", batch, response, retryAfter);
+  if (status == 200) {
     JsonDocument reply;
     if (!deserializeJson(reply, response) && id == (reply["batch_id"] | "")) {
       uint64_t last = 0;
+      const char *retainedStatus = "";
+      const char *retainedAction = "";
       for (JsonObject event : events) {
         bool acknowledged = false;
         for (JsonObject item : reply["results"].as<JsonArray>()) {
           if (!strcmp(item["event_id"] | "", event["event_id"] | "")) {
             acknowledged = !strcmp(item["device_action"] | "", "DELETE");
+            if (!acknowledged) {
+              retainedStatus = item["status"] | "";
+              retainedAction = item["device_action"] | "";
+            }
             break;
           }
         }
@@ -388,17 +421,47 @@ uint32_t syncQueue(uint32_t &backoff) {
           break;
         last = event["sequence_number"].as<uint64_t>();
       }
-      bool purged;
-      {
-        Lock lock(queueMutex);
-        purged = queue.purgeThrough(last);
+      if (last > 0) {
+        bool purged;
+        {
+          Lock lock(queueMutex);
+          purged = queue.purgeThrough(last);
+        }
+        if (purged) {
+          syncAck();
+          backoff = 2000;
+          return 2200;
+        }
+      } else {
+        const uint64_t firstSeq = events[0]["sequence_number"].as<uint64_t>();
+        Serial.printf("[SYNC] retained seq=%llu status=%s action=%s\n",
+                      (unsigned long long)firstSeq, retainedStatus,
+                      retainedAction);
+        uint64_t nextExpected = 0;
+        syncAck(&nextExpected);
+        if (nextExpected > firstSeq) {
+          bool resequenced = false;
+          {
+            Lock lock(queueMutex);
+            resequenced = queue.resequenceFrom(nextExpected);
+          }
+          if (resequenced) {
+            Serial.printf("[SYNC] resequenced queue to %llu\n",
+                          (unsigned long long)nextExpected);
+            backoff = 2000;
+            return 500;
+          }
+        }
       }
-      if (purged) {
-        syncAck();
-        backoff = 2000;
-        return 2200;
-      }
+    } else {
+      Serial.printf("[SYNC] invalid batch reply len=%u\n",
+                    unsigned(response.length()));
     }
+  } else {
+    if (status == 413)
+      batchMax = std::max<size_t>(1, batchMax / 2);
+    Serial.printf("[SYNC] batch=%s count=%u http=%d\n", id.c_str(),
+                  unsigned(events.size()), status);
   }
   backoff = std::min(backoff * 2, 300000u);
   return std::max(retryAfter, backoff * (75 + esp_random() % 51) / 100);
@@ -483,14 +546,20 @@ void updateStatusLed(const DisplayStatus &s) {
 void syncStatusIndicators() {
   const auto clock = clockSample();
   DisplayStatus s;
+  portENTER_CRITICAL(&uiSpinlock);
+  s.locationName = locationName;
+  portEXIT_CRITICAL(&uiSpinlock);
   s.deviceCode = provision.code;
-  s.timeText = clockHms(clock.seconds);
+  s.timeText = clock12h(clock.seconds);
+  s.dateText = clockDate(clock.seconds);
   s.usbMode = usbMode;
+  s.usbScanning = enrollment.scanning();
   s.provisioned = provisioned;
   s.wifiConnected = WiFi.status() == WL_CONNECTED;
   s.wifiRssi = s.wifiConnected ? constrain(WiFi.RSSI(), -127, 0) : 0;
   s.readerOk = readerReady.load();
   s.rtcOk = rtcPresent && strcmp(clock.rtcStatus, "OK") == 0;
+  s.storageOk = storageReady;
   {
     Lock lock(queueMutex);
     s.pendingEvents = storageReady ? queue.items.size() : 0;
@@ -509,7 +578,7 @@ void attend(const char *uid) {
   String studentName, studentCode;
   roster.lookup(uid, studentName, studentCode);
   if (!storageReady) {
-    oled.showTap(studentName, studentCode, uid, "NO STORE", "--:--:--", true);
+    oled.showTap(studentName, studentCode, "Storage Error", "--:--", true);
     storageFailure();
     return;
   }
@@ -534,37 +603,19 @@ void attend(const char *uid) {
       saved = queue.append(sequence, payload);
     }
   }
-  oled.showTap(studentName, studentCode, uid, saved ? "SAVED" : "FAIL",
-               clockHms(clock.seconds), !saved);
+  const char *tapMsg = !saved ? "Contact Office"
+                              : (WiFi.status() == WL_CONNECTED
+                                     ? "Attendance Marked!"
+                                     : "Saved (Offline)");
+  oled.showTap(studentName, studentCode, tapMsg, clock12h(clock.seconds),
+               !saved);
   if (saved)
     tapSaved();
   else
     storageFailure();
 }
 
-bool pn532Present(bool pulseReset) {
-  if (pulseReset) {
-    digitalWrite(5, LOW);
-    delay(2);
-    digitalWrite(5, HIGH);
-    delay(3);
-  }
-  Wire.beginTransmission(0x24);
-  if (Wire.endTransmission() == 0) return true;
-  if (!pulseReset) return false;
-  // Retry once in case the PN532 was waking from LowVbat sleep.
-  delay(2);
-  Wire.beginTransmission(0x24);
-  return Wire.endTransmission() == 0;
-}
-
-bool initReader() {
-  Lock lock(busMutex);
-  if (!pn532Present(true)) return false;
-  nfc.begin();
-  return nfc.getFirmwareVersion() && nfc.SAMConfig() &&
-         nfc.setPassiveActivationRetries(1);
-}
+bool initReader() { return nfc.begin(); }
 
 bool matchesQueue(const String &code) {
   Lock lock(queueMutex);
@@ -647,8 +698,10 @@ void setup() {
   rgbLed.playStartupSweep();
   rgbLed.startTask();
   rtcPresent = rtc.begin(&Wire);
-  if (clockState.begin("clock", false))
+  if (clockState.begin("clock", false)) {
     syncedRtc = clockState.getUInt("last_sync", 0);
+    locationName = clockState.getString("loc", "");
+  }
   const auto initial = clockSample();
   if (!strcmp(initial.source, "RTC_SYNCED")) {
     const timeval tv{time_t(initial.seconds), 0};
@@ -679,22 +732,12 @@ void loop() {
   if (!rgbLed.hasTask())
     rgbLed.refresh();
   if (due(nextProbe) && !enrollment.scanning()) {
-    if (readerReady) {
-      Lock lock(busMutex);
-      readerReady = pn532Present(false) && nfc.getFirmwareVersion() != 0;
-    } else {
-      readerReady = initReader();
-    }
+    readerReady = readerReady ? nfc.isHealthy() : initReader();
     nextProbe = millis() + (readerReady ? 60000 : 10000);
   }
   if (readerReady && (!usbMode || enrollment.scanning())) {
-    uint8_t uid[256]{}, size = 0;
-    bool present;
-    {
-      Lock lock(busMutex);
-      present =
-          nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &size, 120);
-    }
+    uint8_t uid[16]{}, size = 0;
+    const bool present = nfc.readUid(uid, size, sizeof(uid));
     if (usbMode) {
       const int enrolled = enrollment.sample(present, uid, size);
       if (enrolled > 0)

@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <ArduinoJson.h>
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <algorithm>
@@ -68,21 +69,47 @@ class DurableQueue {
   }
 
   bool append(uint64_t sequence, const String& payload) {
-    const String name = path(sequence);
-    const String temporary = name + ".tmp";
-    File file = LittleFS.open(temporary, "w");
-    if (!file) return false;
-    const uint32_t header[] = {magic, uint32_t(payload.length()),
-                               crc32(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length())};
-    const bool stored = file.write(reinterpret_cast<const uint8_t*>(header), sizeof(header)) == sizeof(header) &&
-                        file.print(payload) == payload.length();
-    file.flush();
-    file.close();
-    if (!stored || !LittleFS.rename(temporary, name)) {
-      LittleFS.remove(temporary);
-      return false;
-    }
+    if (!writeRecord(sequence, payload)) return false;
     items.push_back(sequence);
+    return true;
+  }
+
+  bool resequenceFrom(uint64_t minSequence) {
+    if (items.empty() || minSequence <= items.front()) return false;
+    if (LittleFS.totalBytes() - LittleFS.usedBytes() < 2048) return false;
+    const uint64_t start = std::max(minSequence, std::max(next, purged + 1));
+    const uint64_t count = items.size();
+    if (start > maxSequence - count ||
+        state.putULong64("next", start + count) != sizeof(uint64_t))
+      return false;
+    next = start + count;
+
+    std::deque<uint64_t> updated;
+    std::vector<uint64_t> migratedOld;
+    uint64_t targetSeq = start;
+    for (const uint64_t oldSeq : items) {
+      String payload;
+      JsonDocument doc;
+      if (!read(oldSeq, payload) || deserializeJson(doc, payload)) {
+        LittleFS.rename(path(oldSeq), path(oldSeq) + ".bad");
+        ++corruptionCount;
+        continue;
+      }
+      doc["sequence_number"] = targetSeq;
+      String nextPayload;
+      serializeJson(doc, nextPayload);
+      if (!writeRecord(targetSeq, nextPayload)) {
+        for (const uint64_t written : updated) LittleFS.remove(path(written));
+        return false;
+      }
+      updated.push_back(targetSeq++);
+      migratedOld.push_back(oldSeq);
+    }
+    for (const uint64_t oldSeq : migratedOld) LittleFS.remove(path(oldSeq));
+    items.swap(updated);
+    if (state.putULong64("purged", start - 1) == sizeof(uint64_t)) {
+      purged = start - 1;
+    }
     return true;
   }
 
@@ -139,6 +166,26 @@ class DurableQueue {
     char name[32];
     snprintf(name, sizeof(name), "/%020llu.evt", (unsigned long long)sequence);
     return String(name);
+  }
+
+  static bool writeRecord(uint64_t sequence, const String& payload) {
+    const String name = path(sequence);
+    const String temporary = name + ".tmp";
+    File file = LittleFS.open(temporary, "w");
+    if (!file) return false;
+    const uint32_t header[] = {
+        magic, uint32_t(payload.length()),
+        crc32(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length())};
+    const bool stored =
+        file.write(reinterpret_cast<const uint8_t*>(header), sizeof(header)) == sizeof(header) &&
+        file.print(payload) == payload.length();
+    file.flush();
+    file.close();
+    if (!stored || !LittleFS.rename(temporary, name)) {
+      LittleFS.remove(temporary);
+      return false;
+    }
+    return true;
   }
 
   static bool erased() {
