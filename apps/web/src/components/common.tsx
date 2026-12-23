@@ -20,10 +20,10 @@ export function Badge({ children }: { children: ReactNode }) {
     <span
       className={cn(
         'badge',
-        /ACTIVE|PRESENT|SENT|COMPLETED|PAID|ON_TIME|APPLIED|ONLINE/.test(value)
-          ? 'badge-green'
-          : /ABSENT|DEAD|FAIL|REVOKED|BLOCKED|OFFLINE/.test(value)
-            ? 'badge-red'
+        /(^|_)ABSENT($|_)|DEAD|FAIL|REVOKED|BLOCKED|OFFLINE/.test(value)
+          ? 'badge-red'
+          : /ACTIVE|PRESENT|(^|_)SENT($|_)|COMPLETED|PAID|ON_TIME|APPLIED|ONLINE/.test(value)
+            ? 'badge-green'
             : /LATE|PARTIAL|PENDING|PAST_DUE|REQUESTED/.test(value)
               ? 'badge-amber'
               : 'badge-neutral',
