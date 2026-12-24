@@ -1,4 +1,5 @@
 #include "battery_monitor.h"
+#include "buzzer.h"
 #include "durable_queue.h"
 #include "esp_sntp.h"
 #include "esp_system.h"
@@ -21,8 +22,8 @@
 extern "C" bool verifyRollbackLater() { return true; }
 
 namespace {
-constexpr char version[] = "1.2.7";
-constexpr int greenLed = 26, redLed = 27, blueLed = 33, buzzer = 25,
+constexpr char version[] = "1.2.11";
+constexpr int greenLed = 26, redLed = 27, blueLed = 33, buzzerPin = 25,
               usbModePin = 32;
 constexpr uint32_t plausibleTime = 1704067200, trustedRtcAge = 7 * 86400;
 constexpr size_t batchLimit = 8;
@@ -32,6 +33,7 @@ Preferences clockState;
 DurableQueue queue;
 OledDisplay oled;
 RgbLed rgbLed;
+Buzzer buzzer;
 OtaManager otaManager;
 StudentRoster roster;
 BatteryMonitor battery;
@@ -41,7 +43,7 @@ UsbLines<6144> usb;
 SemaphoreHandle_t busMutex, queueMutex;
 bool usbMode = true, provisioned = false, storageReady = false,
      rtcPresent = false;
-std::atomic<bool> readerReady{false}, buzzerEnabled{true};
+std::atomic<bool> readerReady{false};
 std::atomic<uint8_t> ledBrightness{85};
 std::atomic<uint32_t> syncedRtc{0}, receivedNtp{0}, debounceMs{1500};
 std::atomic<int> lastHttp{0};
@@ -152,16 +154,21 @@ void updateRtc() {
   }
 }
 
-void tapSaved() {
-  rgbLed.flash(RgbPalette::TapSavedGreen, 400);
-  if (buzzerEnabled)
-    tone(buzzer, 2200, 80);
+void onOtaEvent(bool success) {
+  buzzer.play(success ? BuzzerPattern::OtaReady : BuzzerPattern::OtaFailed);
+}
+
+void tapSaved(bool knownStudent) {
+  rgbLed.flash(knownStudent ? RgbPalette::TapSavedGreen
+                            : RgbPalette::OfflineAmber,
+               400);
+  buzzer.play(knownStudent ? BuzzerPattern::TapRegistered
+                           : BuzzerPattern::TapUnknown);
 }
 
 void storageFailure() {
   rgbLed.flash(RgbPalette::ErrorRed, 600, 150);
-  if (buzzerEnabled)
-    tone(buzzer, 500, 150);
+  buzzer.play(BuzzerPattern::ErrorAlert);
 }
 
 int request(const char *method, const char *path, const String &body,
@@ -222,7 +229,7 @@ bool fetchConfig(bool conditional) {
                        uint32_t(batchLimit));
   rtcUpdateMs =
       constrain(config["time_sync_interval_h"] | 6u, 1u, 24u) * 3600000;
-  buzzerEnabled = config["feedback"]["buzzer"] | true;
+  buzzer.setEnabled(config["feedback"]["buzzer"] | true);
   const uint32_t rawBrightness = config["feedback"]["led_brightness"] | 85u;
   ledBrightness = uint8_t(rawBrightness > 100u ? 100u : rawBrightness);
   rgbLed.setBrightness(ledBrightness.load());
@@ -342,7 +349,7 @@ uint32_t heartbeat(bool &configured, bool &heartbeatOk) {
       otaManager.reportBootOutcome(postOtaStatus);
       otaManager.handleOffer(result["ota"].as<JsonObjectConst>(),
                              provision.origin, provision.code, provision.secret,
-                             provision.rootCa, oled, postOtaStatus);
+                             provision.rootCa, oled, postOtaStatus, onOtaEvent);
     }
   }
   return std::max(heartbeatMs, retryAfter);
@@ -569,6 +576,16 @@ void syncStatusIndicators() {
   const auto bat = battery.sample();
   s.batteryPct = bat.valid ? bat.percent : -1;
   s.chargingState = bat.chargingState;
+  static uint32_t nextLowBatBeep = 0;
+  const bool lowBattery = bat.valid && bat.percent < 15 &&
+                          strcmp(bat.chargingState, "CHARGING") != 0 &&
+                          strcmp(bat.chargingState, "FULL") != 0;
+  if (lowBattery && (!nextLowBatBeep || due(nextLowBatBeep))) {
+    buzzer.play(BuzzerPattern::LowBattery);
+    nextLowBatBeep = millis() + 60000u;
+  } else if (!lowBattery) {
+    nextLowBatBeep = 0;
+  }
   updateStatusLed(s);
   if (oled.isReady())
     oled.updateStatus(s);
@@ -610,7 +627,7 @@ void attend(const char *uid) {
   oled.showTap(studentName, studentCode, tapMsg, clock12h(clock.seconds),
                !saved);
   if (saved)
-    tapSaved();
+    tapSaved(!studentName.isEmpty());
   else
     storageFailure();
 }
@@ -658,6 +675,7 @@ void serialCommand(const char *line) {
       provisioned = true;
       oled.showMessage("PROVISIONED", input.code, "Restart required", 5000);
       rgbLed.flash(RgbPalette::SuccessWhite, 1500, 300);
+      buzzer.play(BuzzerPattern::ProvisionedOk);
       Serial.println("VIDYALAYAA PROVISION OK RESTART_REQUIRED");
     }
   } else {
@@ -670,7 +688,7 @@ void setup() {
   Serial.setRxBufferSize(2048);
   Serial.begin(115200);
   pinMode(usbModePin, INPUT_PULLUP);
-  pinMode(buzzer, OUTPUT);
+  buzzer.begin(buzzerPin, true);
   battery.begin();
   // Power-on indicator: glow website lime green (#c7f55b) immediately on boot.
   rgbLed.begin(redLed, greenLed, blueLed, ledBrightness.load());
@@ -709,6 +727,10 @@ void setup() {
   }
   readerReady = initReader();
   syncStatusIndicators();
+  if (readerReady && storageReady)
+    buzzer.play(BuzzerPattern::BootReady);
+  else
+    buzzer.play(BuzzerPattern::ErrorAlert);
   if (!usbMode && xTaskCreate(networkTask, "vidya-network", 16384, nullptr, 1,
                               nullptr) != pdPASS)
     Serial.println("VIDYALAYAA NETWORK ERROR TASK");
@@ -740,10 +762,13 @@ void loop() {
     const bool present = nfc.readUid(uid, size, sizeof(uid));
     if (usbMode) {
       const int enrolled = enrollment.sample(present, uid, size);
-      if (enrolled > 0)
+      if (enrolled > 0) {
         rgbLed.flash(RgbPalette::SuccessWhite, 350);
-      else if (enrolled < 0)
+        buzzer.play(BuzzerPattern::EnrollScanned);
+      } else if (enrolled < 0) {
         rgbLed.flash(RgbPalette::ErrorRed, 500, 150);
+        buzzer.play(BuzzerPattern::ErrorAlert);
+      }
     } else if (present) {
       char hex[15]{};
       const bool valid = formatCardUid(uid, size, hex);
@@ -753,6 +778,8 @@ void loop() {
         lastUid = hex;
         lastTap = millis();
         attend(hex);
+      } else if (valid && !different && clearReads >= 2) {
+        buzzer.play(BuzzerPattern::TapRepeat);
       }
       clearReads = 0;
     } else if (clearReads < 2) {

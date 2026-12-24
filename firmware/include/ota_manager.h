@@ -28,6 +28,7 @@ class OtaManager {
   using StatusPoster = bool (*)(const String& targetVersion, const char* state,
                                 const String& detailCode, size_t bytes, size_t total,
                                 const char* runningVersion, uint32_t chipRevision);
+  using EventNotifier = void (*)(bool success);
 
   void begin(const char* runningVer) {
     currentVersion = runningVer ? runningVer : "";
@@ -111,7 +112,7 @@ class OtaManager {
 
   void handleOffer(JsonObjectConst offerJson, const String& origin, const String& deviceCode,
                    const String& deviceSecret, const String& rootCa, OledDisplay& oled,
-                   StatusPoster postStatus) {
+                   StatusPoster postStatus, EventNotifier notifyEvent = nullptr) {
     if (offerJson.isNull() || !(offerJson["available"] | false)) return;
 
     OtaOffer offer;
@@ -141,22 +142,24 @@ class OtaManager {
     const String expectedPath = String("/api/v1/device/ota/image/") + offer.version;
     if (offer.hardwareModel != "ESP32_ECO3_4MB" || flashBytes != 4u * 1024u * 1024u) {
       recordFailure(offer.version, postStatus, "HARDWARE_MODEL_MISMATCH", 0, offer.size,
-                    chip.revision);
+                    chip.revision, notifyEvent);
       return;
     }
     if (offer.url != expectedPath || !isLowerHex64(offer.sha256) || offer.size < 1024) {
-      recordFailure(offer.version, postStatus, "INVALID_OFFER", 0, offer.size, chip.revision);
+      recordFailure(offer.version, postStatus, "INVALID_OFFER", 0, offer.size, chip.revision,
+                    notifyEvent);
       return;
     }
     if (offer.securityVersion < 1 || offer.securityVersion < currentSecurityVersion) {
       recordFailure(offer.version, postStatus, "SECURITY_ROLLBACK_BLOCKED", 0, offer.size,
-                    chip.revision);
+                    chip.revision, notifyEvent);
       return;
     }
 
     const esp_partition_t* nextPart = esp_ota_get_next_update_partition(nullptr);
     if (!nextPart || offer.size > nextPart->size) {
-      recordFailure(offer.version, postStatus, "PARTITION_TOO_SMALL", 0, offer.size, chip.revision);
+      recordFailure(offer.version, postStatus, "PARTITION_TOO_SMALL", 0, offer.size, chip.revision,
+                    notifyEvent);
       return;
     }
 
@@ -173,7 +176,8 @@ class OtaManager {
     http.setTimeout(15000);
 
     if (!http.begin(tls, origin + offer.url)) {
-      recordFailure(offer.version, postStatus, "DOWNLOAD_CONNECT", 0, offer.size, chip.revision);
+      recordFailure(offer.version, postStatus, "DOWNLOAD_CONNECT", 0, offer.size, chip.revision,
+                    notifyEvent);
       return;
     }
     http.addHeader("X-Device-Id", deviceCode);
@@ -185,13 +189,14 @@ class OtaManager {
       http.end();
       recordFailure(offer.version, postStatus,
                     status != 200 ? "DOWNLOAD_HTTP" : "CONTENT_LENGTH_MISMATCH", 0, offer.size,
-                    chip.revision);
+                    chip.revision, notifyEvent);
       return;
     }
 
     if (!Update.begin(offer.size, U_FLASH)) {
       http.end();
-      recordFailure(offer.version, postStatus, "OTA_BEGIN_FAILED", 0, offer.size, chip.revision);
+      recordFailure(offer.version, postStatus, "OTA_BEGIN_FAILED", 0, offer.size, chip.revision,
+                    notifyEvent);
       return;
     }
 
@@ -284,7 +289,7 @@ class OtaManager {
       oled.showMessage("OTA FAILED", offer.version, failCode ? failCode : "DOWNLOAD_SIZE", 3500,
                        true);
       recordFailure(offer.version, postStatus, failCode ? failCode : "DOWNLOAD_SIZE", downloaded,
-                    offer.size, chip.revision);
+                    offer.size, chip.revision, notifyEvent);
       return;
     }
 
@@ -302,7 +307,7 @@ class OtaManager {
       Update.abort();
       oled.showMessage("OTA FAILED", offer.version, "SHA256 mismatch", 3500, true);
       recordFailure(offer.version, postStatus, "IMAGE_HASH_MISMATCH", downloaded, offer.size,
-                    chip.revision);
+                    chip.revision, notifyEvent);
       return;
     }
 
@@ -310,7 +315,7 @@ class OtaManager {
       Update.abort();
       oled.showMessage("OTA FAILED", offer.version, "Verify/activate err", 3500, true);
       recordFailure(offer.version, postStatus, "IMAGE_VERIFY_OR_ACTIVATE", downloaded, offer.size,
-                    chip.revision);
+                    chip.revision, notifyEvent);
       return;
     }
 
@@ -318,11 +323,12 @@ class OtaManager {
         prefs.putUInt("pending_sec", offer.securityVersion) != sizeof(uint32_t)) {
       oled.showMessage("OTA FAILED", offer.version, "NVS state error", 3500, true);
       recordFailure(offer.version, postStatus, "OTA_STATE_STORAGE", downloaded, offer.size,
-                    chip.revision);
+                    chip.revision, notifyEvent);
       return;
     }
 
     oled.showMessage("OTA READY", offer.version, "Rebooting...", 2000);
+    if (notifyEvent) notifyEvent(true);
     vTaskDelay(pdMS_TO_TICKS(600));
     ESP.restart();
   }
@@ -347,13 +353,15 @@ class OtaManager {
   };
 
   void recordFailure(const String& targetVersion, StatusPoster postStatus, const char* code,
-                     size_t bytes, size_t total, uint32_t chipRevision) {
+                     size_t bytes, size_t total, uint32_t chipRevision,
+                     EventNotifier notifyEvent = nullptr) {
     if (failedVersion == targetVersion) ++failCount;
     else {
       failedVersion = targetVersion;
       failCount = 1;
     }
     retryAfterMs = millis() + (failCount >= 2 ? 900000u : 300000u);
+    if (notifyEvent) notifyEvent(false);
     if (postStatus) {
       postStatus(targetVersion, "FAILED", code, bytes, total, currentVersion.c_str(), chipRevision);
     }
