@@ -29,7 +29,7 @@ From the release bundle, use `py provision.py --port COM9 --status`. A fresh bar
 | DS3231 with backup cell | SDA GPIO21, SCL GPIO22, and common GND |
 | 0.96" SSD1306 OLED (128×64, `0x3C`) | SDA GPIO21, SCL GPIO22, VCC 3.3V, and common GND |
 | Optional indicators | Common-cathode RGB LED (Red GPIO27 via 330 Ω, Green GPIO26 via 150 Ω, Blue GPIO33 via 150 Ω, common cathode to GND), buzzer GPIO25 |
-| Battery & charging (optional) | 1S LiPo voltage divider (e.g. `100 kΩ + 100 kΩ` across `BAT+` to `GND`) → **GPIO34** (`ADC1_CH6`); TP4056 `CHRG` → **GPIO35**, `STDBY` → **GPIO39** (each with an external **10 kΩ pull-up to 3.3 V**, as ESP32 input-only pins lack internal pull-ups). Override pins/ratio via `BATTERY_ADC_PIN`, `BATTERY_CHRG_PIN`, `BATTERY_STDBY_PIN`, and `BATTERY_DIVIDER_RATIO` build flags. |
+| Battery & charging (optional) | **FM5324 (default):** `OUT (5V)` → `VIN`, 1S LiPo `BAT+` via `100 kΩ + 100 kΩ` divider → **GPIO34** (`ADC1_CH6`), `VIN (5V USB in)` via `10 kΩ + 10 kΩ` divider → **GPIO35** (`~2.5V = HIGH` charging, `>= 4.15V = FULL`). Leave GPIO39 unconnected. *(For TP4056 `CHRG`/`STDBY` active-LOW mode, define `BATTERY_CHARGER_TP4056` and wire `CHRG` → GPIO35, `STDBY` → GPIO39 with `10 kΩ` pull-ups to `3.3V`.)* |
 | USB enrollment mode | GPIO32 to GND before reset |
 
 ### RGB Status LED Legend (Common Cathode)
@@ -48,6 +48,22 @@ At power-on, the LED cycles through all status colors (`Red → Amber → Lime �
 | Card scanned in USB enrollment or provisioned OK | White-green flash |
 | OTA firmware update in progress | Fast violet pulse |
 | NFC reader missing / queue storage error / tap fail | Slow or fast red blink |
+
+### Buzzer Sound Legend (Passive Buzzer on GPIO25)
+
+All tones are non-blocking and follow the `feedback.buzzer` toggle in device configuration.
+
+| Event | Pattern |
+| --- | --- |
+| Power-on ready (RC522 + storage OK) | Rising 2-tone chirp (`1200 Hz → 2000 Hz`) |
+| Registered student card tap | Crisp single beep (`2200 Hz`, `80 ms`) |
+| Unregistered / unknown card tap | Double mid-low beep (`900 Hz × 2`) |
+| Repeat tap within debounce window | Soft quick blip (`1000 Hz`, `40 ms`) |
+| USB card scan OK | High chime (`2400 Hz`, `60 ms`) |
+| Provisioned OK (restart required) | 3-note success melody (`1568 → 1976 → 2637 Hz`) |
+| Hardware / storage / card-type error | Double low tone (`500 Hz × 2`) |
+| Low battery (`< 15%`, not charging) | Gentle blip (`800 Hz`, `50 ms`) once per 60 s |
+| OTA update ready / failed | Rising 2-tone chime / descending double tone |
 
 Use compatible module supply levels and 3.3 V logic on ESP32 signal pins (never power the RC522 from 5 V). Confirm your module’s pin names before wiring. This firmware supports 4- or 7-byte Type A card UIDs.
 

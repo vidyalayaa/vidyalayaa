@@ -37,6 +37,7 @@ class OledDisplay {
       oled.setTextColor(SSD1306_WHITE);
       oled.setTextWrap(false);
       oled.display();
+      lastActivityAt = millis();
     }
     xSemaphoreGive(busMutex);
     return ready;
@@ -92,6 +93,8 @@ class OledDisplay {
       overlayLine3 = resultText;
     }
     overlayTime = timeText;
+    lastActivityAt = millis();
+    nextDraw = 0;
     dirty = true;
     xSemaphoreGive(stateMutex);
   }
@@ -108,6 +111,8 @@ class OledDisplay {
     overlayLine1 = line1;
     overlayLine2 = line2;
     overlayLine3 = "";
+    lastActivityAt = millis();
+    nextDraw = 0;
     dirty = true;
     xSemaphoreGive(stateMutex);
   }
@@ -120,6 +125,8 @@ class OledDisplay {
     DisplayStatus s;
     bool showOverlay = false;
     bool isErr = false;
+    bool showScreensaver = false;
+    uint32_t saverPhaseMs = 0;
     String hdr, tm, l1, l2, l3;
     bool shouldDraw = false;
 
@@ -128,7 +135,31 @@ class OledDisplay {
       overlayActive = false;
       dirty = true;
     }
-    if (dirty) {
+    const bool readyToAnimate = !overlayActive && canAnimate(status);
+    if (!overlayActive && !canAnimate(status)) {
+      lastActivityAt = now;
+    }
+    bool showTapWave = false;
+    uint32_t wavePhaseMs = 0;
+    if (readyToAnimate) {
+      shouldDraw = true;
+      dirty = false;
+      s = status;
+      const uint32_t idleElapsed = now - lastActivityAt;
+      if (idleElapsed >= kSplashDelayMs) {
+        const uint32_t cyclePos = (idleElapsed - kSplashDelayMs) % kSplashCycleMs;
+        if (cyclePos < kSplashDurationMs) {
+          showScreensaver = true;
+          saverPhaseMs = cyclePos;
+        } else {
+          showTapWave = true;
+          wavePhaseMs = now;
+        }
+      } else {
+        showTapWave = true;
+        wavePhaseMs = now;
+      }
+    } else if (dirty) {
       shouldDraw = true;
       dirty = false;
       s = status;
@@ -143,12 +174,25 @@ class OledDisplay {
     xSemaphoreGive(stateMutex);
 
     if (!shouldDraw) return;
-    nextDraw = now + 200;
+    if (showScreensaver) {
+      // Slightly slower pacing while splash holds steady; ~7 FPS during active motion.
+      const bool splashHold = saverPhaseMs >= 2400u && saverPhaseMs < kSplashDurationMs;
+      nextDraw = now + (splashHold ? 250u : 140u);
+    } else if (showTapWave) {
+      // Keeps every 280 ms NFC wave step crisp without stressing I2C.
+      nextDraw = now + 200u;
+    } else {
+      nextDraw = now + 200u;
+    }
 
     xSemaphoreTake(busMutex, portMAX_DELAY);
     oled.clearDisplay();
     if (showOverlay) {
       drawOverlay(hdr, tm, l1, l2, l3, isErr);
+    } else if (showScreensaver) {
+      drawSplashFrame(saverPhaseMs);
+    } else if (showTapWave) {
+      drawTapWaveFrame(s, wavePhaseMs);
     } else {
       drawIdle(s);
     }
@@ -157,6 +201,11 @@ class OledDisplay {
   }
 
  private:
+  static constexpr uint32_t kSplashDelayMs = 60000u;        // 1 min idle before screensaver starts.
+  static constexpr uint32_t kSplashDurationMs = 6000u;      // 6 s horizontal v. vidyalayaa. splash.
+  static constexpr uint32_t kIdleBetweenSplashMs = 6000u;   // 6 s Tap-Wave between splashes in loop.
+  static constexpr uint32_t kSplashCycleMs = kSplashDurationMs + kIdleBetweenSplashMs;
+
   Adafruit_SSD1306 oled{128, 64, &Wire, -1, 100000UL, 100000UL};
   SemaphoreHandle_t busMutex = nullptr;
   SemaphoreHandle_t stateMutex = nullptr;
@@ -165,9 +214,16 @@ class OledDisplay {
   bool overlayActive = false;
   bool overlayIsError = false;
   uint32_t overlayUntil = 0;
+  uint32_t lastActivityAt = 0;
   uint32_t nextDraw = 0;
   DisplayStatus status;
   String overlayHeader, overlayTime, overlayLine1, overlayLine2, overlayLine3;
+
+  static bool canAnimate(const DisplayStatus& s) {
+    return s.provisioned && !s.usbMode && s.storageOk && s.readerOk &&
+           s.lastHttp != 401 && s.lastHttp != 403 &&
+           (s.rtcOk || s.timeText != "--:--");
+  }
 
   static String fit(const String& text, size_t maxChars) {
     if (text.length() <= maxChars) return text;
@@ -195,7 +251,7 @@ class OledDisplay {
     }
   }
 
-  void drawIdle(const DisplayStatus& s) {
+  void drawTopBar(const DisplayStatus& s) {
     oled.setTextSize(1);
     int rightEdge = 128;
 
@@ -241,6 +297,161 @@ class OledDisplay {
     oled.setCursor(0, 1);
     oled.print(fit(title, maxTitleChars));
     oled.drawFastHLine(0, 11, 128, SSD1306_WHITE);
+  }
+
+  void drawBrandBadge(int bx, int by, int bw, int bh) {
+    const int br = min(8, min(bw, bh) / 4);
+    oled.fillRoundRect(bx, by, bw, bh, br, SSD1306_WHITE);
+    if (bw >= 18 && bh >= 20) {
+      const int leftX = bx + (bw * 5) / 24;
+      const int midX = bx + (bw * 10) / 24;
+      const int rightX = bx + (bw * 15) / 24;
+      const int topY = by + (bh * 6) / 26;
+      const int botY = by + (bh * 19) / 26;
+      const int thick = bw >= 26 ? 3 : 2;
+      for (int t = 0; t < thick; ++t) {
+        oled.drawLine(leftX + t, topY, midX + t, botY, SSD1306_BLACK);
+        oled.drawLine(rightX + t, topY, midX + t, botY, SSD1306_BLACK);
+      }
+      const int dotSize = bw >= 36 ? 4 : (bw >= 26 ? 3 : 2);
+      const int padR = bw >= 36 ? 6 : 4;
+      const int padB = bh >= 36 ? 7 : 7;
+      oled.fillRect(bx + bw - (dotSize + padR),
+                    by + bh - (dotSize + padB),
+                    dotSize, dotSize, SSD1306_BLACK);
+    }
+  }
+
+  // Draws one bold geometric 20 px tall glyph for the full-screen horizontal wordmark.
+  void drawSplashGlyph(int x, int y, char ch) {
+    static constexpr uint8_t kHeight = 20;
+    static constexpr uint8_t kGlyphV[kHeight] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0xC3, 0xC3, 0x66, 0x66, 0x66,
+        0x3C, 0x3C, 0x3C, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00};
+    static constexpr uint8_t kGlyphI[kHeight] = {
+        0xC0, 0xC0, 0xC0, 0x00, 0x00, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0,
+        0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0x00, 0x00, 0x00, 0x00};
+    static constexpr uint8_t kGlyphD[kHeight] = {
+        0x03, 0x03, 0x03, 0x03, 0x03, 0x3F, 0x7F, 0xE3, 0xC3, 0xC3,
+        0xC3, 0xC3, 0xC3, 0xE7, 0x7F, 0x3B, 0x00, 0x00, 0x00, 0x00};
+    static constexpr uint8_t kGlyphY[kHeight] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0xC3, 0xC3, 0x66, 0x66, 0x66,
+        0x3C, 0x3C, 0x3C, 0x18, 0x18, 0x18, 0x30, 0x70, 0xE0, 0xC0};
+    static constexpr uint8_t kGlyphA[kHeight] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x7C, 0x7E, 0x07, 0x03, 0x3F,
+        0x7F, 0xC3, 0xC3, 0xC7, 0x7F, 0x3B, 0x00, 0x00, 0x00, 0x00};
+    static constexpr uint8_t kGlyphL[kHeight] = {
+        0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0,
+        0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0x00, 0x00, 0x00, 0x00};
+    static constexpr uint8_t kGlyphDot[kHeight] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0xE0, 0xE0, 0xE0, 0x00, 0x00, 0x00, 0x00};
+
+    const uint8_t* rows = nullptr;
+    uint8_t width = 8;
+    switch (ch) {
+      case 'v': rows = kGlyphV; width = 8; break;
+      case 'i': rows = kGlyphI; width = 2; break;
+      case 'd': rows = kGlyphD; width = 8; break;
+      case 'y': rows = kGlyphY; width = 8; break;
+      case 'a': rows = kGlyphA; width = 8; break;
+      case 'l': rows = kGlyphL; width = 2; break;
+      case '.': rows = kGlyphDot; width = 3; break;
+      default: return;
+    }
+    for (uint8_t ry = 0; ry < kHeight; ++ry) {
+      const uint8_t bits = rows[ry];
+      if (!bits) continue;
+      for (uint8_t rx = 0; rx < width; ++rx) {
+        if (bits & uint8_t(0x80u >> rx)) {
+          oled.drawPixel(x + rx, y + ry, SSD1306_WHITE);
+        }
+      }
+    }
+  }
+
+  // Full-screen 128x64 horizontal lockup: v. badge on the left, "vidyalayaa." on the right.
+  void drawSplashFrame(uint32_t phaseMs) {
+    static constexpr char kWordmark[] = "vidyalayaa.";
+    static constexpr size_t kWordLen = 11;
+    // Spans x=35..125 (2 px left margin, 28x28 badge at x=2..29, 5 px gap, 2 px right margin).
+    static constexpr uint8_t kCursorX[kWordLen] = {
+        35, 45, 49, 59, 69, 79, 83, 93, 103, 113, 123};
+    static constexpr int kBaseY = 22;  // Centered vertically alongside 28x28 badge at y=18..45.
+
+    if (phaseMs < 750u) {
+      // Phase 1: Giant v. badge pops in centered on screen.
+      int bw = 44;
+      if (phaseMs < 450u) {
+        bw = 12 + int((phaseMs * 38u) / 450u);  // 12 -> 50 (overshoot)
+      } else {
+        bw = 50 - int(((phaseMs - 450u) * 6u) / 300u);  // 50 -> 44
+      }
+      drawBrandBadge(64 - bw / 2, 32 - bw / 2, bw, bw);
+      return;
+    }
+
+    // Phase 2: Badge glides LEFT to (2, 18) and shrinks cleanly to 28x28.
+    const uint32_t moveElapsed = min(phaseMs - 750u, 450u);
+    const int bw = 44 - int((moveElapsed * 16u) / 450u);
+    const int bx = 42 - int((moveElapsed * 40u) / 450u);
+    const int by = 32 - bw / 2;
+    drawBrandBadge(bx, by, bw, bw);
+
+    // Phase 3: Bold "vidyalayaa." reveals letter by letter on the right with zero overlap.
+    if (phaseMs >= 1200u) {
+      const uint32_t revealElapsed = phaseMs - 1200u;
+      for (size_t i = 0; i < kWordLen; ++i) {
+        const uint32_t letterStart = uint32_t(i) * 75u;
+        if (revealElapsed < letterStart) break;
+        const uint32_t lt = min(revealElapsed - letterStart, 220u);
+        const int yOffset = 5 - int((lt * 5u) / 220u);
+        drawSplashGlyph(kCursorX[i], kBaseY + yOffset, kWordmark[i]);
+      }
+    }
+  }
+
+  void drawNfcWaveArc(int cx, int cy, int r) {
+    for (int dy = -r; dy <= r; ++dy) {
+      if (abs(dy) * 10 > r * 7) continue;
+      int dx = 0;
+      while ((dx + 1) * (dx + 1) + dy * dy <= r * r) ++dx;
+      oled.drawPixel(cx + dx, cy + dy, SSD1306_WHITE);
+    }
+  }
+
+  void drawTapWaveFrame(const DisplayStatus& s, uint32_t phaseMs) {
+    drawTopBar(s);
+    printCentered(s.timeText.isEmpty() ? "--:--" : s.timeText, 15, 2);
+
+    // Compact NFC card + animated expanding wave arcs on left.
+    oled.drawRoundRect(6, 42, 10, 14, 2, SSD1306_WHITE);
+    oled.fillRect(8, 45, 3, 2, SSD1306_WHITE);
+    const uint8_t step = uint8_t((phaseMs / 280u) % 4u);
+    if (step >= 1) drawNfcWaveArc(16, 49, 6);
+    if (step >= 2) drawNfcWaveArc(16, 49, 10);
+    if (step >= 3) drawNfcWaveArc(16, 49, 14);
+
+    oled.setTextSize(1);
+    oled.setCursor(36, 40);
+    oled.print("Tap Your Card");
+
+    String subLine;
+    if (s.pendingEvents > 0 && !s.wifiConnected) {
+      subLine = "Offline (" + String(s.pendingEvents) + ")";
+    } else if (s.pendingEvents > 0 && s.wifiConnected) {
+      subLine = "Syncing (" + String(s.pendingEvents) + ")";
+    } else if (!s.dateText.isEmpty()) {
+      subLine = s.dateText;
+    } else {
+      subLine = "Ready";
+    }
+    oled.setCursor(36, 51);
+    oled.print(fit(subLine, 15));
+  }
+
+  void drawIdle(const DisplayStatus& s) {
+    drawTopBar(s);
 
     printCentered(s.timeText.isEmpty() ? "--:--" : s.timeText, 16, 2);
 
